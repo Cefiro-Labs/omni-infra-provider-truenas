@@ -1,38 +1,32 @@
 # Contributing
 
-We appreciate your interest in improving the Omni TrueNAS provider! This project uses an **issues-only** contribution model.
+Thanks for helping to improve the Omni TrueNAS provider.
 
-## How to Contribute
+This is a fork of [bearbinary/omni-infra-provider-truenas](https://github.com/bearbinary/omni-infra-provider-truenas). A problem that also exists there is best reported [upstream](https://github.com/bearbinary/omni-infra-provider-truenas/issues), so that both projects get the fix. The original project takes issues only, no pull requests.
 
-### 1. Open an Issue
+## Pull requests
 
-We do **not** accept pull requests. Instead, open a [GitHub Issue](https://github.com/bearbinary/omni-infra-provider-truenas/issues/new/choose) describing what you'd like — a bug fix, feature, or improvement. Be specific: include the behavior you want, the problem it solves, and any context that helps us understand the request.
+Open a pull request against `main`. Say what it changes and why, and how you tested it. If you ran it against a real TrueNAS, mention the version: the maintainers' own tests run against recorded and simulated responses.
 
-Good issues include:
-- A clear description of the desired outcome
-- Steps to reproduce (for bugs)
-- Environment details (TrueNAS version, deployment method, etc.)
-- Why it matters to your use case
+Before you push:
 
-### 2. Fork for Prototyping (Optional)
+```bash
+CASSETTE_MAX_AGE_DAYS=400 make test   # see docs/testing.md for the variable
+make lint lint-concurrency
+```
 
-You're welcome to fork the repo and prototype a solution. If you do, reference your fork in the issue so we can review your approach and merge it on our side. This helps us move faster while keeping the codebase consistent.
+A change that users notice needs an entry under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
 
-### 3. We Handle the Merge
+## Reporting a bug
 
-Once we agree on the approach, we'll implement or merge the change. This lets us maintain code style, test coverage, and release quality.
+Include:
 
-## Reporting Bugs
-
-Use the [Bug Report](https://github.com/bearbinary/omni-infra-provider-truenas/issues/new?template=bug_report.md) issue template. Include:
 - TrueNAS SCALE version
-- Provider version / Docker image tag
-- Deployment method (Docker Compose on TrueNAS, Kubernetes, Docker Compose remote)
-- Logs (set `LOG_LEVEL=debug` for verbose output)
+- Provider version or image tag
+- How you deploy it (Docker Compose on TrueNAS, Kubernetes, Docker Compose elsewhere)
+- Logs with `LOG_LEVEL=debug`, without keys and host names
 
-## Requesting Features
-
-Use the [Feature Request](https://github.com/bearbinary/omni-infra-provider-truenas/issues/new?template=feature_request.md) issue template. Describe what you want and why.
+Report security problems as described in [SECURITY.md](SECURITY.md), not in public.
 
 ## Code of Conduct
 

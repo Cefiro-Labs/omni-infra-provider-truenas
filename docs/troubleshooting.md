@@ -9,7 +9,7 @@ Common issues and their solutions when running the Omni TrueNAS provider.
 The provider cannot connect to TrueNAS on startup.
 
 - Verify `TRUENAS_HOST` is reachable from the provider container: `curl -k https://<host>/websocket`
-- Confirm `TRUENAS_API_KEY` is valid — generate one for a dedicated non-root user with scoped roles; see [TrueNAS Setup > API Key](truenas-setup.md#5-api-key) for the setup and minimum role list
+- Confirm `TRUENAS_API_KEY` is valid — generate one for a dedicated non-root user with scoped roles; see [TrueNAS Setup > API Key](truenas-setup.md#3-api-key) for the setup and minimum role list
 - If using a self-signed cert, ensure `TRUENAS_INSECURE_SKIP_VERIFY=true`
 - When running the container on the TrueNAS host itself, set `TRUENAS_HOST=localhost` and `TRUENAS_INSECURE_SKIP_VERIFY=true`
 - Check that TrueNAS middleware is running: `midclt call core.ping` on the TrueNAS host
@@ -65,7 +65,12 @@ creation, and ISO upload.
    the successor will take over automatically once `PROVIDER_SINGLETON_STALE_AFTER`
    (default 45s) passes.
 
-**Kubernetes rolling deploys:** use `strategy.type=Recreate` or
+**A second instance that waits:** set `PROVIDER_SINGLETON_STANDBY=true` on both.
+The second one then waits for the first to stop and takes over, instead of
+exiting with this error. In the Helm chart, `singleton.standby=true` does this
+and lets you raise `replicas`.
+
+**Kubernetes rolling deploys without standby:** use `strategy.type=Recreate` or
 `strategy.rollingUpdate.{maxSurge: 0, maxUnavailable: 1}` so the old pod is
 fully terminated before the new one starts. With the default `maxSurge=25%`
 strategy the new pod can start while the old pod is still in its
@@ -118,6 +123,30 @@ The VM boots but never appears in Omni.
    - DNS resolution works from the VM's network
 3. **Wrong boot method** — if the VM shows a BIOS/UEFI shell instead of booting, try switching `boot_method` between `UEFI` and `BIOS`
 4. **ISO not attached** — check the VM devices in TrueNAS UI. There should be a CDROM device with the Talos ISO.
+
+### VMs run but never join a cluster with Talos 1.14 or newer
+
+The machine appears in Omni, but the node never becomes ready, and its config
+status shows an error about `.machine.kubelet` or a duplicate kubelet config.
+
+The cluster was created with Talos 1.13 or older and upgraded since, and the
+provider cannot see that. Its log says `cannot read the Talos version the
+cluster was created with`, or nothing if the Operator key is missing. Set
+`OMNI_OPERATOR_SERVICE_ACCOUNT_KEY` and replace the machine. See
+[Talos 1.14 and the Operator key](upgrading.md#talos-114-and-the-operator-key).
+
+### "ip_pool … has no free addresses left"
+
+Every address of the range belongs to a machine. Enlarge the range in the
+MachineClass, or remove machines. A rolling replacement needs one spare address.
+The waiting machine goes on by itself at the next retry. See
+[Static IP addresses](static-ips.md).
+
+### "pci_devices: … cards this machine needs are free"
+
+The message lists what keeps each card from being used: another VM holds it, it
+does not exist on the host, or TrueNAS does not allow it. See
+[PCI and USB passthrough](passthrough.md#requirements).
 
 ### "schematic generation failed"
 

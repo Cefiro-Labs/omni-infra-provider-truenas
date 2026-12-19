@@ -23,12 +23,12 @@ omnictl serviceaccount create --role=InfraProvider infra-provider:truenas
 
 === "Docker Compose on TrueNAS (Recommended)"
 
-    Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](truenas-setup.md#5-api-key) for the recommended dedicated non-root user + scoped roles. Do **not** use the `root` user's key.
+    Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](truenas-setup.md#3-api-key) for the recommended dedicated non-root user + scoped roles. Do **not** use the `root` user's key.
 
     ```yaml
     services:
       omni-infra-provider-truenas:
-        image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+        image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
         restart: unless-stopped
         network_mode: host
         environment:
@@ -77,7 +77,7 @@ omnictl serviceaccount create --role=InfraProvider infra-provider:truenas
 | Variable | Default | Description |
 |---|---|---|
 | `TRUENAS_HOST` | — | **Required.** TrueNAS hostname or IP (use `localhost` when running the container on the TrueNAS host itself) |
-| `TRUENAS_API_KEY` | — | **Required.** TrueNAS API key from a dedicated non-root user with scoped roles ([setup](truenas-setup.md#5-api-key)). |
+| `TRUENAS_API_KEY` | — | **Required.** TrueNAS API key from a dedicated non-root user with scoped roles ([setup](truenas-setup.md#3-api-key)). |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification for self-signed certs (recommended `true` for `localhost`) |
 
 !!! note
@@ -97,9 +97,13 @@ omnictl serviceaccount create --role=InfraProvider infra-provider:truenas
 
 | Variable | Default | Description |
 |---|---|---|
-| `GRACEFUL_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for ACPI shutdown before force-stop |
+| `GRACEFUL_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for ACPI shutdown before force-stop. `0` forces the VM off right away |
 | `MAX_ERROR_RECOVERIES` | `5` | Max consecutive ERROR recoveries before auto-replacing a VM (set to `-1` to disable) |
 | `HEALTH_LISTEN_ADDR` | `:8081` | Address for `/healthz` and `/readyz` HTTP endpoints |
+| `DYNAMIC_SCHEMA` | `true` | Fill the MachineClass form in Omni with the pools, interfaces and PCI/USB devices of the host |
+| `DYNAMIC_SCHEMA_REFRESH_INTERVAL` | `10m` | How often the form is compared with the host |
+| `PROVIDER_SINGLETON_STANDBY` | `false` | Wait for the active instance to stop instead of exiting |
+| `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY` | — | Only for clusters created with Talos 1.13 or older and upgraded to 1.14 or newer ([why](upgrading.md#talos-114-and-the-operator-key)) |
 
 ### MachineClass Config
 
@@ -121,6 +125,17 @@ These fields go in the MachineClass `configpatch`:
 | `advertised_subnets` | string | No | — | Pin etcd/kubelet to specific CIDRs for multi-NIC setups |
 | `additional_disks` | list | No | — | Extra data disks — see below |
 | `additional_nics` | list | No | — | Extra NICs for network segmentation — see below |
+| `storage_disk_size` | int | No | — | Data disk in GiB for Longhorn ([storage](storage.md)) |
+| `ip_pool` | string | No | — | Static address per machine from this range, e.g. `192.168.1.50-192.168.1.99/24` ([static IPs](static-ips.md)) |
+| `gateway` | string | With `ip_pool` | — | Default gateway for static addresses |
+| `nameservers` | list | No | Talos default | DNS servers for static addresses |
+| `pci_devices` | list | No | — | Host PCI devices to pass through ([passthrough](passthrough.md)) |
+| `pci_devices_per_machine` | int | No | `0` | How many of them each machine gets; `0` means all |
+| `usb_devices` | list | No | — | Host USB devices to pass through, as `vendor:product` |
+| `tpm` | bool | No | `false` | Emulated TPM 2.0 |
+| `cores`, `threads` | int | No | `0` | CPU topology the guest sees ([sizing](sizing.md#cpu-topology-and-pinning)) |
+| `cpuset`, `pin_vcpus`, `nodeset` | string, bool, string | No | — | Restrict the VM to host CPUs, pin each virtual CPU, and choose the NUMA nodes of its memory |
+| `disk_iotype` | string | No | `THREADS` | Disk I/O backend: `THREADS`, `NATIVE` or `IO_URING` |
 
 #### `additional_disks` items
 
@@ -132,6 +147,7 @@ These fields go in the MachineClass `configpatch`:
 | `encrypted` | bool | No | `false` | Per-disk encryption toggle |
 | `name` | string | No | `data-N` (1-indexed) | Talos `UserVolumeConfig` name — the disk is formatted and mounted at `/var/mnt/<name>` inside the guest. Set to `longhorn` to match Longhorn's `defaultDataPath`. `storage_disk_size` auto-sets this to `longhorn`. |
 | `filesystem` | string | No | `xfs` | Filesystem for the emitted `UserVolumeConfig` — `xfs` (default) or `ext4`. |
+| `iotype` | string | No | `disk_iotype` | Disk I/O backend of this disk |
 
 Each additional disk is attached to the VM **and** made usable inside the guest:
 the provider emits a Talos `UserVolumeConfig` per disk (selector keyed by exact
@@ -146,5 +162,7 @@ storage drivers can't see it.
 | `network_interface` | string | Yes | — | Bridge, VLAN, or physical interface |
 | `type` | string | No | `VIRTIO` | `VIRTIO` or `E1000` |
 | `mtu` | int | No | host default | MTU size (set to `9000` for jumbo frames) |
+| `dhcp` | bool | No | `true` | Set to `false` to attach the NIC without configuring it |
+| `ip_pool` | string | No | — | Static address per machine instead of DHCP |
 
 All NICs (primary and additional) get a deterministic MAC derived from the machine request ID, so DHCP reservations survive reprovisioning.

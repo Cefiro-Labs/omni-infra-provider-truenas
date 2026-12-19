@@ -6,7 +6,7 @@ description: "When to make your Kubernetes control plane VMs bigger: observable 
 # Sizing Control Plane Nodes
 
 The default MachineClass in [Getting Started](getting-started.md) ships a
-**2 vCPU / 2 GiB RAM / 10 GiB disk** control plane. That's fine for a homelab
+**2 vCPU / 2 GiB RAM / 20 GiB disk** control plane. That's fine for a homelab
 with a handful of workloads. It is **not** fine once the cluster starts doing
 real work.
 
@@ -242,6 +242,28 @@ minimum — sidecar / data disks don't carry image pressure.
   becomes a ceiling that's never reached. Size `min_memory` to what Talos
   actually needs (1–2 GiB workers, 2–4 GiB CPs). See
   [Troubleshooting § Host out of memory](troubleshooting.md#vm-creation-succeeds-but-vm-wont-start-host-out-of-memory).
+
+## CPU Topology and Pinning
+
+The defaults are right for most machines. These fields are for the cases where
+they are not:
+
+- **`cores` and `threads`** change what the guest sees. `cpus` stays the total,
+  so `cpus: 8`, `cores: 4`, `threads: 2` is one socket with four cores of two
+  threads. Useful for software licensed per socket, or for workloads that read
+  the topology.
+- **`cpuset`** restricts the VM to some host CPUs, for example `"0-7"`. All
+  machines of the MachineClass share them. Keep the CPUs you leave out for
+  TrueNAS itself.
+- **`pin_vcpus: true`** binds each virtual CPU to one host CPU of `cpuset`,
+  which must list exactly `cpus` of them. Every machine of the class gets the
+  same ones, so use it for classes with a single machine.
+- **`nodeset`** allocates the memory of the VM from these NUMA nodes. Use it
+  together with a `cpuset` of the same node.
+
+`disk_iotype: IO_URING` usually lowers disk latency on NVMe pools, which helps
+etcd. Measure before and after: the default, `THREADS`, is what TrueNAS tests
+most.
 
 ## How to Resize
 

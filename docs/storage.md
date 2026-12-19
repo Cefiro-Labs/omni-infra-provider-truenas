@@ -97,28 +97,42 @@ providerdata: |
 > attached the disk but required a manual `UserVolumeConfig` patch; that
 > manual step is no longer needed.
 
-**2. Apply Talos machine config patches for Longhorn:**
+**2. Check the path Longhorn has to use:**
 
-Longhorn needs specific Talos configuration. Apply this as a config patch in Omni:
+Since v0.14.6 the provider applies the Talos settings Longhorn needs to every
+machine with a disk named `longhorn`, so there is no config patch to write. What
+depends on your cluster is the data path, and what counts is the Talos version
+the cluster was **created** with, not the one it runs now:
 
-```yaml
-machine:
-  kubelet:
-    extraMounts:
-      - destination: /var/lib/longhorn
-        type: bind
-        source: /var/mnt/longhorn
-        options:
-          - bind
-          - rshared
-          - rw
-  sysctls:
-    vm.overcommit_memory: "1"
-```
+| Cluster created with | Data path | Why |
+|---|---|---|
+| Talos 1.13 or older | `/var/lib/longhorn` | The provider mounts the data disk there with a kubelet `extraMount` |
+| Talos 1.14 or newer | `/var/mnt/longhorn` | The new config format has no extra kubelet mounts. Longhorn uses the mount of the data disk directly |
 
-Note `source: /var/mnt/longhorn` — that's the mount path the provider's
-auto-emitted `UserVolumeConfig` creates. The `/var/lib/longhorn` destination
-is where Longhorn expects its data path inside its own containers.
+With the wrong path on a cluster from Talos 1.14 or newer, Longhorn works but
+writes to the **system disk** instead of the data disk.
+
+??? note "The same settings as a manual config patch (clusters created with Talos 1.13 or older)"
+
+    Only needed for machines that were not created by this provider.
+
+    ```yaml
+    machine:
+      kubelet:
+        extraMounts:
+          - destination: /var/lib/longhorn
+            type: bind
+            source: /var/mnt/longhorn
+            options:
+              - bind
+              - rshared
+              - rw
+      sysctls:
+        vm.overcommit_memory: "1"
+      kernel:
+        modules:
+          - name: iscsi_tcp
+    ```
 
 See the [Longhorn Talos Linux support guide](https://longhorn.io/docs/1.9.0/advanced-resources/os-distro-specific/talos-linux-support/) for the latest configuration requirements.
 
@@ -130,8 +144,11 @@ helm repo update
 helm install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
-  --set defaultSettings.defaultDataPath=/var/lib/longhorn
+  --set defaultSettings.defaultDataPath=/var/mnt/longhorn   # or /var/lib/longhorn, see step 2
 ```
+
+`scripts/install-longhorn.sh <cluster>` does this step and the next one, and
+picks the right path.
 
 **4. Set as default StorageClass:**
 
@@ -165,7 +182,7 @@ previously listed as an advanced option for per-PV ZFS dataset
 isolation. **As of 2026-06-03 it is no longer on the supported list.**
 
 Reason: insufficient project movement and no active development.
-Bear Binary's recommended set must point at maintained projects. The
+The recommended set must point at maintained projects. The
 provider team will not test against democratic-csi, will not ship
 rotation drain-modes that target it, and will not accept issues that
 depend on it. Operators running it do so at their own risk.

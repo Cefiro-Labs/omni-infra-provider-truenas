@@ -151,7 +151,7 @@ If you're on an older version, update first: **System > Update**.
 
 Go to **Storage** in TrueNAS. Note the name of your pool — common names are `tank`, `data`, or `default`. This is where VM disks will be stored.
 
-> **How much space will this use?** Each VM's disk is a ZFS zvol. A control plane node uses ~10 GB, a worker ~100 GB. The Talos ISO (~100 MB) is cached once and shared. ZFS compression helps — actual usage is often less than the allocated size.
+> **How much space will this use?** Each VM's disk is a ZFS zvol. A control plane node uses 20–40 GB, a worker ~100 GB. The Talos ISO (~100 MB) is cached once and shared. ZFS compression helps — actual usage is often less than the allocated size.
 
 ### Create a Network Bridge
 
@@ -185,7 +185,7 @@ The provider runs as an app on your TrueNAS server. It watches Omni for requests
 ```yaml
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
     restart: unless-stopped
     network_mode: host
     environment:
@@ -201,7 +201,7 @@ services:
 4. **Replace the placeholder values:**
    - `OMNI_ENDPOINT` — your Omni URL (from Step 1)
    - `OMNI_SERVICE_ACCOUNT_KEY` — the key you saved in Step 1
-   - `TRUENAS_API_KEY` — create via a dedicated non-root user with scoped roles (see [TrueNAS Setup > API Key](truenas-setup.md#5-api-key)). Do **not** use the `root` user's API key.
+   - `TRUENAS_API_KEY` — create via a dedicated non-root user with scoped roles (see [TrueNAS Setup > API Key](truenas-setup.md#3-api-key)). Do **not** use the `root` user's API key.
    - `DEFAULT_POOL` — your ZFS pool name (from Step 2)
    - `DEFAULT_NETWORK_INTERFACE` — your bridge name (from Step 2)
 
@@ -543,7 +543,7 @@ Yes — VMs share your NAS hardware. Each VM uses CPU, RAM, and disk. Start with
 
 ### How much disk space will this use?
 - Talos ISO: ~100 MB (cached once, shared by all VMs)
-- Control plane VM: ~10 GB each
+- Control plane VM: from 20 GB each
 - Worker VM: ~40-100 GB each (depends on your MachineClass config)
 - All storage is ZFS-compressed, so actual usage is often less
 

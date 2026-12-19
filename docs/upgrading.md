@@ -17,13 +17,85 @@ docker compose -f deploy/docker-compose.yaml up -d
 
 # Kubernetes
 kubectl set image deployment/omni-infra-provider-truenas \
-  provider=ghcr.io/bearbinary/omni-infra-provider-truenas:v0.7.0 \
+  provider=ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0 \
   -n omni-infra-provider
 ```
 
 For TrueNAS Docker-Compose-on-host deployments (installed via Apps > Discover > Install via YAML), update the image tag in the app's YAML and redeploy from the TrueNAS UI.
 
 ## Version Notes
+
+### Upgrading to v0.17.0
+
+This is the first release of the [Cefiro Labs fork](https://github.com/Cefiro-Labs/omni-infra-provider-truenas).
+It continues from v0.16.2 of the
+[original project](https://github.com/bearbinary/omni-infra-provider-truenas).
+
+**What you have to do**
+
+1. **Change the image** to `ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0`.
+   Nothing else in the deployment has to change: the variables, the provider ID
+   and the names of VMs and zvols are the same, and running VMs are not touched.
+2. **If you upgraded a cluster from Talos 1.13 or older to 1.14 or newer**, set
+   `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY` first. See below.
+3. **If you use Longhorn on a cluster created with Talos 1.14 or newer**, install
+   it with `defaultDataPath=/var/mnt/longhorn`. See the
+   [storage guide](storage.md#option-1-longhorn-recommended).
+
+#### Talos 1.14 and the Operator key
+
+Talos 1.14 moved the kubelet settings to a new config format, and rejects a
+config that mixes both. v0.16.2 always writes the old one, so its machines never
+come up in a cluster created with Talos 1.14. v0.17.0 writes the format the
+cluster uses.
+
+What counts is the version the cluster was **created** with: Omni keeps the old
+format when you upgrade the cluster. An infra provider key is not allowed to read
+that version. Without further access, the provider assumes the version the new
+machine runs:
+
+| Cluster | Needs the Operator key |
+|---|---|
+| Created with Talos 1.13 or older, still runs it | No |
+| Created with Talos 1.14 or newer | No |
+| Created with Talos 1.13 or older, upgraded to 1.14 or newer | **Yes**, or new machines get a config that Talos rejects |
+
+```bash
+omnictl serviceaccount create --role=Operator --use-user-role=false truenas-provider-reader
+```
+
+Set the printed key as `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY`
+(`secrets.omniOperatorServiceAccountKey` in the Helm chart). The provider only
+reads with it, but an Operator key can do more than that, so store it like the
+others.
+
+#### What else changes
+
+- **ISOs are downloaded again once.** Omni now chooses the boot image, and the
+  cache uses its key. The old files are removed by the regular cleanup.
+- **`GRACEFUL_SHUTDOWN_TIMEOUT=0` forces VMs off right away**, as documented.
+  Before, it still waited up to 30 seconds.
+- **The form in Omni offers what exists on the host**: pools, network interfaces
+  and PCI/USB devices, refreshed every 10 minutes. Omni checks a MachineClass
+  against these lists when you *save* it. A class with, for example, a pool that
+  is gone keeps working until you edit it. Set `DYNAMIC_SCHEMA=false` to get free
+  text fields back.
+- **Extension names follow the Image Factory.** Old ones such as
+  `siderolabs/nvidia-container-toolkit` are still accepted, but the Image Factory
+  offers no such extension for current Talos versions. Pick the new name from the
+  form.
+- **`node-rotation` no longer needs `NODE_ROTATION_DARK_LAUNCH`.** It stays off
+  until you deploy the subcommand and annotate a MachineClass. See
+  [Node rotation](node-rotation.md).
+- **The Helm chart** defaults to this release instead of `v0.13.0`. Set
+  `image.tag` if you relied on that.
+- **Building from source** needs Go 1.27.5 or newer.
+
+#### Going back to v0.16.2
+
+Use the image of the original project, `ghcr.io/bearbinary/omni-infra-provider-truenas:v0.16.2`.
+The old version ignores the fields that are new in v0.17.0, so new machines of a
+class with `ip_pool` or `pci_devices` get an address by DHCP and no host devices.
 
 ### Upgrading to v0.16.1
 
@@ -122,7 +194,7 @@ provider:
 
 #### New: Talos extension allowlist
 
-MachineClass `extensions:` entries must now appear on the [built-in allowlist](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/internal/provisioner/extensions.go) or the provider refuses to provision. If you legitimately use a custom schematic ID, set `ALLOW_UNSIGNED_EXTENSIONS=true` on the provider deployment and understand that no supply-chain review has been done for bypassed extensions.
+MachineClass `extensions:` entries must now appear on the [built-in allowlist](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/internal/provisioner/extensions.go) or the provider refuses to provision. If you legitimately use a custom schematic ID, set `ALLOW_UNSIGNED_EXTENSIONS=true` on the provider deployment and understand that no supply-chain review has been done for bypassed extensions.
 
 #### New: Deprovision ownership check
 
@@ -305,13 +377,15 @@ If an upgrade causes issues, revert to the previous image tag:
 
 ```bash
 # Docker Compose — pin to specific version in .env or compose file
-image: ghcr.io/bearbinary/omni-infra-provider-truenas:v0.6.0
+image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:<previous-version>
 
 # Kubernetes
 kubectl set image deployment/omni-infra-provider-truenas \
-  provider=ghcr.io/bearbinary/omni-infra-provider-truenas:v0.6.0 \
+  provider=ghcr.io/cefiro-labs/omni-infra-provider-truenas:<previous-version> \
   -n omni-infra-provider
 ```
+
+For versions before v0.17.0, use the image of the original project: `ghcr.io/bearbinary/omni-infra-provider-truenas`.
 
 The provider is stateless — rolling back the binary is sufficient. VM state lives on TrueNAS and Omni, not in the provider.
 

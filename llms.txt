@@ -8,11 +8,11 @@ Automatically provisions and manages Talos Linux virtual machines on TrueNAS SCA
 
 - Language: Go
 - License: MIT
-- Author: Bear Binary
+- Author: Bear Binary; this fork is maintained by Cefiro Labs
 - Requires: TrueNAS SCALE 25.04+ (Fangtooth), Sidero Omni instance
 - API: TrueNAS JSON-RPC 2.0 (NOT REST v2.0)
 - Transport: WebSocket JSON-RPC 2.0 (API key required; Unix socket dropped in v0.14.0 because TrueNAS 25.10 removed implicit local auth). Automatic reconnect with transparent single retry on connection drops, circuit-breaker cooldown, deadline-bounded
-- Container: ghcr.io/bearbinary/omni-infra-provider-truenas
+- Container: ghcr.io/cefiro-labs/omni-infra-provider-truenas
 - Architectures: amd64, arm64
 
 ## What It Does
@@ -40,12 +40,15 @@ All via environment variables:
 - PROVIDER_SINGLETON_ENABLED: Fail-fast if another instance holds the lease (default: true)
 - PROVIDER_SINGLETON_REFRESH_INTERVAL: Lease heartbeat cadence (default: 15s)
 - PROVIDER_SINGLETON_STALE_AFTER: Stale-lease takeover threshold (default: 45s)
+- PROVIDER_SINGLETON_STANDBY: Wait for the active instance to stop instead of exiting (default: false)
+- DYNAMIC_SCHEMA: Fill the MachineClass form with the pools, interfaces and devices of the host (default: true)
+- OMNI_OPERATOR_SERVICE_ACCOUNT_KEY: Only for clusters created with Talos 1.13 or older and upgraded to 1.14 or newer
 
 ## MachineClass Config (configpatch)
 
 - cpus (int, required): Virtual CPUs, min 1
 - memory (int, required): Memory in MiB, min 1024
-- disk_size (int, required): Root disk in GiB, min 10
+- disk_size (int, required): Root disk in GiB, min 20
 - pool (string): ZFS pool name (top-level only, not a dataset path)
 - network_interface (string): Network interface for primary NIC (bridge, VLAN, or physical)
 - boot_method (string): UEFI or BIOS
@@ -54,9 +57,14 @@ All via environment variables:
 - encrypted (bool): Enable ZFS AES-256-GCM encryption on root disk (passphrase auto-generated per zvol)
 - extensions (list): Additional Talos system extensions (merged with defaults)
 - additional_disks (list of objects): Extra data disks beyond root; each has size (required), pool, dataset_prefix, encrypted
-- additional_nics (list of objects): Extra NICs for network segmentation; each has network_interface (required), type (VIRTIO/E1000), mtu (576-9216)
+- additional_nics (list of objects): Extra NICs for network segmentation; each has network_interface (required), type (VIRTIO/E1000), mtu (576-9216), dhcp, ip_pool
 - advertised_subnets (string): Comma-separated CIDRs to pin etcd/kubelet (required for stable multi-NIC clusters)
 - storage_disk_size (int): Dedicated data disk in GiB for Longhorn persistent storage
+- ip_pool, gateway, nameservers: Static IPv4 address per machine from a range (docs/static-ips.md)
+- pci_devices, pci_devices_per_machine, usb_devices: Host device passthrough (docs/passthrough.md)
+- tpm (bool): Emulated TPM 2.0
+- cores, threads, cpuset, pin_vcpus, nodeset: CPU topology and pinning
+- disk_iotype (string): THREADS, NATIVE or IO_URING
 
 ## Deployment Options
 
@@ -80,7 +88,7 @@ Includes: Windows/macOS/Linux instructions, inline troubleshooting at each step,
 
 - cmd/omni-infra-provider-truenas/main.go: Entry point
 - internal/client/: TrueNAS JSON-RPC 2.0 client (transport, VM, storage, device ops)
-- internal/provisioner/: 3-step provision flow + deprovision
+- internal/provisioner/: 5-step provision flow + deprovision
 - internal/cleanup/: Background stale resource cleanup
 - internal/singleton/: Distributed lease preventing duplicate provider instances
 - internal/resources/: COSI typed resources
@@ -93,12 +101,15 @@ Includes: Windows/macOS/Linux instructions, inline troubleshooting at each step,
 - README.md: Full setup and usage guide with badges, diagrams, and config reference
 - AGENT.md: Step-by-step deployment guide designed for AI assistants walking users through setup
 - CLAUDE.md: AI assistant context for developing this codebase
-- CONTRIBUTING.md: Issues-only contribution model (no PRs accepted)
+- CONTRIBUTING.md: How to contribute
 - SECURITY.md: Vulnerability disclosure policy
 - CHANGELOG.md: Curated release history (v0.1.0 through current)
 - docs/architecture.md: Detailed architecture with Mermaid diagrams
 - docs/networking.md: Networking guide — bridges, DHCP reservations, MetalLB, VIP, UniFi/pfSense/OPNsense/Mikrotik
 - docs/storage.md: Storage guide — Longhorn (recommended default) and NFS auto-storage. democratic-csi previously listed; dropped from supported list 2026-06-03.
+- docs/static-ips.md: Static addresses from a pool
+- docs/passthrough.md: GPU, PCI and USB passthrough
+- docs/node-rotation.md: Experimental rolling replacement of machines after a MachineClass change
 - docs/cni.md: CNI selection guide — Flannel, Cilium, Calico with Talos-specific setup
 - docs/troubleshooting.md: Common issues and solutions
 - docs/testing.md: Unit, integration, and E2E test setup

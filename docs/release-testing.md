@@ -132,7 +132,7 @@ Body:
 - Target stable: vX.Y.Z
 - Soak start: <UTC ISO8601>
 - Soak end (earliest): <UTC ISO8601 = start + duration>
-- Diff: https://github.com/bearbinary/omni-infra-provider-truenas/compare/<last_stable>...vX.Y.Z-rc.N
+- Diff: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/compare/<last_stable>...vX.Y.Z-rc.N
 - Pre-soak matrix: [link to checklist or paste outcomes]
 - Cohort env: talos-default (TrueNAS SCALE 25.10.1, Omni cloud tenant <name>)
 - Known issues from previous soak: <link or "none">

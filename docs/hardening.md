@@ -36,7 +36,7 @@ Primary threats we mitigate:
 | MITM on TrueNAS WebSocket steals the API key | Proper TLS cert (not self-signed in production). `TRUENAS_INSECURE_SKIP_VERIFY=false`. Management VLAN. |
 | VM zvols compromised at rest (stolen disk, pool export) | Per-zvol ZFS encryption via `encrypted: true` in MachineClass. |
 | Container escape or compromised image runs with excess host privileges | Distroless base, non-root uid 65534, read-only root, image signing + SBOM, pinned image tag. |
-| Compromised provider binary silently publishes broken images | Cosign keyless signing, SBOM attestation, pipeline smoke test (see [release workflow](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/.github/workflows/release.yaml)). |
+| Compromised provider binary silently publishes broken images | Cosign keyless signing, SBOM attestation, pipeline smoke test (see [release workflow](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/.github/workflows/release.yaml)). |
 
 Out of scope:
 
@@ -50,7 +50,7 @@ The `TRUENAS_API_KEY` is the highest-value credential in the deployment. Eight p
 
 ### 1. Dedicated non-root user in `builtin_administrators` (baseline)
 
-What the project's `docs/truenas-setup.md#5-api-key` recommends. Benefits over the `root` user's key:
+What the project's `docs/truenas-setup.md#3-api-key` recommends. Benefits over the `root` user's key:
 
 - **Separate audit trail.** TrueNAS logs the dedicated user (e.g. `omni-provider`) on every API call. In the audit UI you can filter by user and see exactly which calls came from the provider.
 - **Independent revocation.** Disabling the user stops the provider immediately without touching root login or other admin activity.
@@ -73,7 +73,7 @@ Quarterly rotation is a reasonable default for homelab / small prod. Automated r
 
 ### 3. Scope privileges via a custom Privilege (partial — see caveats)
 
-The provider calls ~22 JSON-RPC methods + one HTTP endpoint (`/_upload`). A custom Privilege with these 13 roles authorizes every JSON-RPC call:
+The provider calls ~30 JSON-RPC methods + one HTTP endpoint (`/_upload`). A custom Privilege with these 13 roles authorizes every JSON-RPC call:
 
 ```
 READONLY_ADMIN
@@ -179,12 +179,12 @@ The published Docker image applies several baseline defenses:
 - **Multi-arch signed image** — cosign keyless signing (Sigstore OIDC) on every release. SBOM attested to the image. Verify before pulling:
    ```bash
    cosign verify \
-     --certificate-identity-regexp='https://github.com/bearbinary/omni-infra-provider-truenas/.*' \
+     --certificate-identity-regexp='https://github.com/Cefiro-Labs/omni-infra-provider-truenas/.*' \
      --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-     ghcr.io/bearbinary/omni-infra-provider-truenas:v0.14.6
+     ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0
    ```
 - **CI pipeline smoke test** — release workflow runs the image before pushing multi-arch. Prevents shipping images that can't even execute (regression caught in v0.14.4; permission-denied at startup on v0.14.1–v0.14.3 from an artifact-upload bug).
-- **Reproducible tag pinning** — always pin to a specific version (`v0.14.6`), never `latest` in production. Per the published [release pipeline](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/.github/workflows/release.yaml), tags are immutable.
+- **Reproducible tag pinning** — always pin to a specific version (`v0.17.0`), never `latest` in production. Per the published [release pipeline](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/.github/workflows/release.yaml), tags are immutable.
 
 ### Kubernetes `SecurityContext` recommendations
 
@@ -202,7 +202,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: provider
-          image: ghcr.io/bearbinary/omni-infra-provider-truenas:v0.14.6
+          image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -216,7 +216,7 @@ spec:
 ```yaml
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:v0.14.6
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -247,7 +247,7 @@ Known limitations:
 
 The provider follows [semantic versioning](https://semver.org/) with immutable GitHub releases. Practical hygiene:
 
-- **Pin to a specific version** (e.g. `v0.14.6`) in production. `latest` is fine for test environments where you want to catch forward-compatibility issues early.
+- **Pin to a specific version** (e.g. `v0.17.0`) in production. `latest` is fine for test environments where you want to catch forward-compatibility issues early.
 - **Subscribe to release notifications** on the GitHub repo. Every release has a CHANGELOG entry categorizing what changed (breaking / features / fixes / CI).
 - **Upgrade fixes promptly.** Recent releases fixed silent-data-on-wrong-disk (v0.14.6), container permission denied (v0.14.4), OTLP 404s (v0.14.5), boot-order halt (v0.14.2). Running old versions accumulates known bugs.
 
@@ -261,7 +261,9 @@ omnictl serviceaccount create --role=InfraProvider infra-provider:truenas
 
 The `InfraProvider` role is the minimum needed — don't use a broader role. Rotate this key alongside the TrueNAS API key on the same schedule.
 
-TLS to Omni: `OMNI_INSECURE_SKIP_VERIFY` defaults to `false` (verified by [`TestEnvDefaults_SafetyCriticalSettings`](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/cmd/omni-infra-provider-truenas/env_defaults_test.go)). Keep it that way.
+`OMNI_OPERATOR_SERVICE_ACCOUNT_KEY` is optional and reaches further: an Operator key can change every cluster. The provider only reads the `ClusterConfigVersion`, `MachineSet` and `MachineRequestSet` resources with it. Set it only if you have [clusters that need it](upgrading.md#talos-114-and-the-operator-key), store it like the others, and remove it when the last of those clusters is gone.
+
+TLS to Omni: `OMNI_INSECURE_SKIP_VERIFY` defaults to `false` (verified by [`TestEnvDefaults_SafetyCriticalSettings`](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/cmd/omni-infra-provider-truenas/env_defaults_test.go)). Keep it that way.
 
 ## Hardening checklist
 
@@ -313,7 +315,7 @@ When `encrypted: true` is set on a MachineClass, the provider generates a per-zv
 
 If any of the ❌ rows are in your threat model, **do not rely on `encrypted: true`** — pair it with disk-level encryption you control (e.g. SED with a KEK held off-host), or scope dataset permissions so only the provider's TrueNAS user can read user properties on the target dataset, or accept that the flag is documentation rather than defense for that workload.
 
-**Future work (`v0.17+`).** Wrap the passphrase with a provider-held KEK supplied via env var (or a TrueNAS system keychain reference, or external KMS), so the on-disk user property becomes ciphertext the provider alone can unwrap. Tracked in `docs/backlog.md`. This is a breaking change for upgrades — existing zvols hold a plaintext property and would need a one-time rewrap.
+**Future work.** Wrap the passphrase with a provider-held KEK supplied via env var (or a TrueNAS system keychain reference, or external KMS), so the on-disk user property becomes ciphertext the provider alone can unwrap. Tracked in `docs/backlog.md`. This is a breaking change for upgrades — existing zvols hold a plaintext property and would need a one-time rewrap.
 
 ### ISO supply chain (TOFU)
 
@@ -360,7 +362,7 @@ Staleness is computed from a client-written heartbeat annotation. When the annot
 
 ### Talos extension allowlist
 
-`extensions:` entries must appear on the built-in allowlist in [`internal/provisioner/extensions.go`](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/internal/provisioner/extensions.go) or the provider refuses to provision. Operators who legitimately use a custom schematic ID can bypass with `ALLOW_UNSIGNED_EXTENSIONS=true`, but should understand that no supply-chain review has been done for the bypassed extension.
+`extensions:` entries must appear on the built-in allowlist in [`internal/provisioner/extensions.go`](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/internal/provisioner/extensions.go) or the provider refuses to provision. Operators who legitimately use a custom schematic ID can bypass with `ALLOW_UNSIGNED_EXTENSIONS=true`, but should understand that no supply-chain review has been done for the bypassed extension.
 
 Structural checks (empty strings, `..` segments, whitespace) are always applied, bypass or not.
 
@@ -383,7 +385,7 @@ When these land, this document will be updated with a narrower recommended setup
 
 ## See also
 
-- [TrueNAS Setup — API Key](truenas-setup.md#5-api-key)
+- [TrueNAS Setup — API Key](truenas-setup.md#3-api-key)
 - [Upstream TrueNAS Bugs](upstream-bugs/README.md)
 - [Architecture](architecture.md) — data flows, transport, singleton lease
 - [Troubleshooting](troubleshooting.md) — when something breaks

@@ -41,8 +41,8 @@ Failure modes this creates today on a real cluster:
   heartbeating because the VM is gone, not because a graceful drain
   ran. StatefulSet workloads with quorum see an abrupt loss.
 
-`MinHealthy` in the engine today only counts MachineRequest stage
-(`PROVISIONED`). It is blind to k8s node readiness, PDB compliance, and
+`MinHealthy` in the engine counts machines whose node is ready (since v0.17.0;
+before, only the MachineRequest stage). It is blind to PDB compliance and
 Longhorn replica health.
 
 ## Proposed shape (Option A, recommended)

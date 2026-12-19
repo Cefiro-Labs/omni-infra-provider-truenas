@@ -13,14 +13,12 @@
 
 **Automatically provision and manage Talos Linux VMs on TrueNAS SCALE through [Sidero Omni](https://omni.siderolabs.com/).**
 
-[![CI](https://github.com/bearbinary/omni-infra-provider-truenas/actions/workflows/ci.yaml/badge.svg)](https://github.com/bearbinary/omni-infra-provider-truenas/actions/workflows/ci.yaml)
-[![Release](https://github.com/bearbinary/omni-infra-provider-truenas/actions/workflows/release.yaml/badge.svg)](https://github.com/bearbinary/omni-infra-provider-truenas/actions/workflows/release.yaml)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/bearbinary/omni-infra-provider-truenas?style=flat&color=00ADD8)](go.mod)
+[![CI](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/ci.yaml/badge.svg)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/ci.yaml)
+[![Release](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/release.yaml/badge.svg)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/release.yaml)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/Cefiro-Labs/omni-infra-provider-truenas?style=flat&color=00ADD8)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![GitHub Release](https://img.shields.io/github/v/release/bearbinary/omni-infra-provider-truenas?style=flat&color=blue)](https://github.com/bearbinary/omni-infra-provider-truenas/releases/latest)
-[![Docker Image](https://img.shields.io/badge/ghcr.io-omni--infra--provider--truenas-blue?logo=docker&logoColor=white)](https://ghcr.io/bearbinary/omni-infra-provider-truenas)
-[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=bearbinary_omni-infra-provider-truenas&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bearbinary_omni-infra-provider-truenas)
-[![Tests](https://img.shields.io/badge/tests-572-brightgreen?logo=testcafe&logoColor=white)](docs/testing.md)
+[![GitHub Release](https://img.shields.io/github/v/release/Cefiro-Labs/omni-infra-provider-truenas?style=flat&color=blue)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/latest)
+[![Docker Image](https://img.shields.io/badge/ghcr.io-omni--infra--provider--truenas-blue?logo=docker&logoColor=white)](https://ghcr.io/cefiro-labs/omni-infra-provider-truenas)
 
 <br />
 
@@ -36,12 +34,19 @@
 
 <br />
 
+> [!NOTE]
+> This is a fork of [bearbinary/omni-infra-provider-truenas](https://github.com/bearbinary/omni-infra-provider-truenas), which did most of the work here. It adds static IPs from a pool, GPU/PCI/USB passthrough, a TPM, CPU topology and pinning, support for clusters created with Talos 1.14, and a machine class form filled from your host. See [what changed](CHANGELOG.md) and [how to switch](docs/upgrading.md#upgrading-to-v0170).
+>
+> The additions are covered by tests against a simulated TrueNAS, but have not been run on real hardware by the maintainers. Try them outside production first.
+
 > [!IMPORTANT]
 > **Requires TrueNAS SCALE 25.04+ (Fangtooth).** This provider uses the JSON-RPC 2.0 API exclusively. The legacy REST v2.0 API is **not supported**.
 
 > **New to Kubernetes?** Start with the [Getting Started guide](docs/getting-started.md) — a step-by-step tutorial from NAS to running cluster, no prior experience required.
 
 > **Experimental: cluster autoscaling.** The provider ships an `autoscaler` subcommand that wires Kubernetes Cluster Autoscaler to Omni — scale-up only, opt-in per MachineClass. See [`docs/autoscaler.md`](docs/autoscaler.md) for the full operator guide, deploy recipe, and experimental-status caveats.
+
+> **Experimental: node rotation.** The `node-rotation` subcommand replaces the machines of a set one by one after you change its MachineClass. Opt-in per class. See [`docs/node-rotation.md`](docs/node-rotation.md).
 
 ---
 
@@ -55,7 +60,9 @@
 - **WebSocket JSON-RPC 2.0** — connects to TrueNAS via authenticated WebSocket with API key
 - **ZFS-native storage** — zvols for VM disks, automatic ISO caching with SHA-256 deduplication
 - **Multi-arch support** — `amd64` and `arm64` VM images via [Talos Image Factory](https://factory.talos.dev/)
-- **Flexible networking** — bridges, VLANs, or physical NICs
+- **Flexible networking** — bridges, VLANs, or physical NICs, with DHCP or [static addresses from a pool](docs/static-ips.md)
+- **GPU, PCI and USB passthrough** — give workers the devices of the host. See [passthrough](docs/passthrough.md)
+- **Form filled from your host** — Omni offers the pools, interfaces and devices TrueNAS really has
 - **Startup health checks** — validates pool, NIC, and API connectivity before accepting work
 - **Persistent storage** — Longhorn-ready with dedicated data disks (`storage_disk_size`). See [storage guide](docs/storage.md)
 - **Background cleanup** — automatically removes stale ISOs and orphan VMs/zvols
@@ -112,17 +119,17 @@ omnictl serviceaccount create --role=InfraProvider infra-provider:truenas
 
 ### Option 1: Docker Compose on TrueNAS (Recommended)
 
-Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](docs/truenas-setup.md#5-api-key) for the recommended scoped-role setup (dedicated non-root user, minimum 11 roles). Do **not** use the `root` user's API key.
+Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](docs/truenas-setup.md#3-api-key) for the recommended scoped-role setup (dedicated non-root user, minimum 11 roles). Do **not** use the `root` user's API key.
 
 **Available image tags:**
 
 | Tag | Channel | Use when |
 |---|---|---|
 | `:latest` | Stable | Production / "I want what's been validated" |
-| `:0.16` (or `:X.Y`) | Stable, pinned to minor | You want stable but not silent major bumps |
-| `:v0.16.0` / `:0.16.0` | Specific version | Pinning to exactly one release |
+| `:0.17` (or `:X.Y`) | Stable, pinned to minor | You want stable but not silent major bumps |
+| `:v0.17.0` / `:0.17.0` | Specific version | Pinning to exactly one release |
 | `:preview` | Newest published, stable OR pre-release | Soak-cohort / "I want the leading edge to test" |
-| `:v0.16.1-rc.5` / `:0.16.1-rc.5` | Specific pre-release | Pinning to a specific RC for validation |
+| `:v0.18.0-rc.1` / `:0.18.0-rc.1` | Specific pre-release | Pinning to a specific RC for validation |
 
 `:latest` is moved by stable releases only. `:preview` is moved by every release — including pre-releases — but only when the new release is the newest in semver order, so a hot-fix on an old branch cannot move `:preview` backward. If no pre-release is newer than the current stable, `:preview` and `:latest` point at the same image.
 
@@ -130,7 +137,7 @@ Run the container directly on your TrueNAS host via **Apps > Discover > Install 
 # Paste into TrueNAS Apps > Discover > Install via YAML
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
     restart: unless-stopped
     network_mode: host
     environment:
@@ -180,12 +187,14 @@ All configuration is via environment variables. A `.env` file is loaded automati
 | `OMNI_ENDPOINT` | Omni instance URL (e.g., `https://omni.example.com`) |
 | `OMNI_SERVICE_ACCOUNT_KEY` | Omni infra provider service account key |
 
+One optional key: `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY`, of a service account with the Operator role. You need it for a cluster that was **created** with Talos 1.13 or older and **upgraded** to 1.14 or newer, because only that role can read the original version. See [Talos 1.14 and the Operator key](docs/upgrading.md#talos-114-and-the-operator-key).
+
 ### TrueNAS Connection
 
 | Variable | Default | Description |
 |---|---|---|
 | `TRUENAS_HOST` | — | **Required.** TrueNAS hostname or IP (e.g., `truenas.local`, or `localhost` when running the container on the TrueNAS host itself) |
-| `TRUENAS_API_KEY` | — | **Required.** TrueNAS API key — create a dedicated non-root user with scoped roles ([setup](docs/truenas-setup.md#5-api-key)). Do not use the `root` user's key. |
+| `TRUENAS_API_KEY` | — | **Required.** TrueNAS API key — create a dedicated non-root user with scoped roles ([setup](docs/truenas-setup.md#3-api-key)). Do not use the `root` user's key. |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification for self-signed certs |
 
 ### Provider Defaults
@@ -198,9 +207,11 @@ All configuration is via environment variables. A `.env` file is loaded automati
 | `CONCURRENCY` | `4` | Max parallel provision/deprovision workers |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `TRUENAS_MAX_CONCURRENT_CALLS` | `8` | Max concurrent JSON-RPC calls to TrueNAS |
-| `GRACEFUL_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for ACPI shutdown before force-stop on deprovision |
+| `GRACEFUL_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for ACPI shutdown before force-stop on deprovision. `0` forces the VM off right away |
 | `MAX_ERROR_RECOVERIES` | `5` | Max consecutive ERROR recoveries before auto-replacing a VM (`-1` to disable) |
 | `HEALTH_LISTEN_ADDR` | `:8081` | Address for the HTTP health endpoint (`/healthz`, `/readyz`) |
+| `DYNAMIC_SCHEMA` | `true` | Fill the MachineClass form in Omni with the pools, interfaces and PCI/USB devices of the host |
+| `DYNAMIC_SCHEMA_REFRESH_INTERVAL` | `10m` | How often the form is compared with the host |
 
 ### Provider Identity (Optional)
 
@@ -222,6 +233,7 @@ and [`docs/troubleshooting.md`](docs/troubleshooting.md#singleton-lease-acquire-
 | `PROVIDER_SINGLETON_ENABLED` | `true` | Claim a distributed lease on startup; fail fast if another instance holds it |
 | `PROVIDER_SINGLETON_REFRESH_INTERVAL` | `15s` | How often to refresh the lease heartbeat |
 | `PROVIDER_SINGLETON_STALE_AFTER` | `45s` | Heartbeat age at which another instance may take over (must be `>= 2x` refresh) |
+| `PROVIDER_SINGLETON_STANDBY` | `false` | Wait for the active instance to stop instead of exiting, so a second one can take over |
 
 ### Observability (Optional)
 
@@ -309,7 +321,7 @@ spec:
     configpatch: |
       cpus: 2
       memory: 2048
-      disk_size: 10
+      disk_size: 20
       pool: "fast-nvme"
 EOF
 
@@ -361,9 +373,20 @@ These fields go in the MachineClass `configpatch` (CLI) or the provider config f
 | `advertised_subnets` | string | No | — | Comma-separated CIDRs to pin etcd/kubelet (required for multi-NIC) |
 | `encrypted` | bool | No | `false` | Enable ZFS AES-256-GCM encryption (passphrase auto-generated per zvol) |
 | `extensions` | list | No | — | Additional Talos extensions (merged with defaults) |
-| `additional_disks` | list | No | — | Extra data disks beyond root (each: `size` required, optional `pool`, `dataset_prefix`, `encrypted`) |
-| `additional_nics` | list | No | — | Extra NICs for network segmentation (each: `network_interface` required, optional `type`, `mtu`) |
+| `additional_disks` | list | No | — | Extra data disks beyond root (each: `size` required, optional `pool`, `dataset_prefix`, `encrypted`, `name`, `filesystem`, `iotype`) |
+| `additional_nics` | list | No | — | Extra NICs for network segmentation (each: `network_interface` required, optional `type`, `mtu`, `dhcp`, `ip_pool`) |
 | `storage_disk_size` | int | No | — | Dedicated data disk (GiB) for Longhorn persistent storage |
+| `ip_pool` | string | No | — | Static address per machine from this range, e.g. `192.168.1.50-192.168.1.99/24` ([static IPs](docs/static-ips.md)) |
+| `gateway` | string | With `ip_pool` | — | Default gateway for static addresses |
+| `nameservers` | list | No | Talos default | DNS servers for static addresses |
+| `pci_devices` | list | No | — | Host PCI devices to pass through, e.g. `0000:01:00` ([passthrough](docs/passthrough.md)) |
+| `pci_devices_per_machine` | int | No | `0` | How many of them each machine gets; `0` means all |
+| `usb_devices` | list | No | — | Host USB devices to pass through, as `vendor:product` |
+| `tpm` | bool | No | `false` | Emulated TPM 2.0, for example for TPM-sealed disk encryption |
+| `min_memory` | int | No | — | Memory floor in MiB; the VM balloons between it and `memory` |
+| `cores`, `threads` | int | No | `0` | CPU topology the guest sees; `cpus` must be a multiple of cores × threads ([sizing](docs/sizing.md#cpu-topology-and-pinning)) |
+| `cpuset`, `pin_vcpus`, `nodeset` | string, bool, string | No | — | Restrict the VM to host CPUs, pin each virtual CPU, and choose the NUMA nodes of its memory |
+| `disk_iotype` | string | No | `THREADS` | Disk I/O backend: `THREADS`, `NATIVE` or `IO_URING` |
 
 #### Understanding `pool` vs `dataset_prefix`
 
@@ -404,10 +427,10 @@ This creates VMs at `default/previewk8/omni-vms/...` — right alongside your ex
 
 | Class | CPUs | Memory | Disk | Use Case |
 |---|---|---|---|---|
-| `truenas-control-plane` | 2 | 2048 MiB | 10 GiB | Control plane (etcd + API server) |
+| `truenas-control-plane` | 2 | 2048 MiB | 20 GiB | Control plane (etcd + API server) |
 | `truenas-worker` | 4 | 8192 MiB | 100 GiB | Workers (application workloads) |
 
-> **Note:** Talos requires a minimum of 2 GiB RAM for control plane nodes. Control plane disks only need ~10 GiB (OS + etcd). Workers need more disk for container images.
+> **Note:** Talos requires a minimum of 2 GiB RAM for control plane nodes. Control plane disks need at least 20 GiB (OS, images and etcd). Workers need more disk for container images.
 
 ### Talos System Extensions
 
@@ -423,7 +446,7 @@ Add more via the `extensions` field in MachineClass config:
 
 ```yaml
 extensions:
-  - "siderolabs/iscsi-tools"
+  - "siderolabs/nfs-utils"
 ```
 
 ---
@@ -448,7 +471,7 @@ internal/
 │   └── jsonrpc.go              # JSON-RPC 2.0 protocol implementation
 ├── provisioner/
 │   ├── provisioner.go          # Provisioner struct, infra.Provisioner interface
-│   ├── steps.go                # 4 provision steps (schematic → ISO → VM → health)
+│   ├── steps.go                # 5 provision steps (schematic → ISO → IPs → VM → health)
 │   ├── deprovision.go          # VM teardown and cleanup
 │   └── data.go                 # MachineClass config parsing + validation
 ├── singleton/
@@ -482,7 +505,8 @@ api/specs/
 flowchart LR
     A[MachineRequest] --> B["createSchematic\n\nGenerate Talos image\nschematic with extensions"]
     B --> C["uploadISO\n\nDownload from Image Factory\nSHA-256 dedup · upload to pool"]
-    C --> D["createVM\n\nCreate zvol · create VM\nattach devices · start + poll"]
+    C --> I["allocateIPs\n\nReserve static addresses\n(only with ip_pool)"]
+    I --> D["createVM\n\nCreate zvol · create VM\nattach devices · start + poll"]
     D --> E["healthCheck\n\nVerify VM exists\non TrueNAS"]
 ```
 
@@ -495,26 +519,20 @@ All Docker images are signed with [cosign](https://docs.sigstore.dev/cosign/over
 ### Verify Docker Image
 
 ```bash
-cosign verify --certificate-identity-regexp="https://github.com/bearbinary/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" ghcr.io/bearbinary/omni-infra-provider-truenas:v0.13.0
+cosign verify --certificate-identity-regexp="https://github.com/Cefiro-Labs/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0
 ```
 
 ### Verify Binary
 
-Releases from v0.16.2 onward sign each binary as a single sigstore bundle
-(`<binary>.sigstore.json`) instead of the legacy `.sig` + `.cert` pair. The
-verification command differs:
+Each binary is signed with a sigstore bundle (`<binary>.sigstore.json`):
 
 ```bash
-# v0.16.2 and later (sigstore bundle):
-cosign verify-blob --bundle omni-infra-provider-truenas-linux-amd64.sigstore.json --certificate-identity-regexp="https://github.com/bearbinary/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" omni-infra-provider-truenas-linux-amd64
-
-# v0.16.1 and earlier (legacy .sig + .cert):
-cosign verify-blob --certificate omni-infra-provider-truenas-linux-amd64.cert --signature omni-infra-provider-truenas-linux-amd64.sig --certificate-identity-regexp="https://github.com/bearbinary/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" omni-infra-provider-truenas-linux-amd64
+cosign verify-blob --bundle omni-infra-provider-truenas-linux-amd64.sigstore.json --certificate-identity-regexp="https://github.com/Cefiro-Labs/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" omni-infra-provider-truenas-linux-amd64
 ```
 
 ### View SBOM
 
-Download `sbom.spdx.json` from the [release assets](https://github.com/bearbinary/omni-infra-provider-truenas/releases/latest).
+Download `sbom.spdx.json` from the [release assets](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/latest).
 
 ---
 
@@ -527,7 +545,7 @@ Four ready-to-import Grafana dashboards ship with each release. They cover VM he
 Download the dashboard bundle from the latest release and import via the Grafana UI:
 
 ```bash
-curl -L https://github.com/bearbinary/omni-infra-provider-truenas/releases/latest/download/grafana-dashboards.zip -o dashboards.zip
+curl -L https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/latest/download/grafana-dashboards.zip -o dashboards.zip
 unzip dashboards.zip -d dashboards/
 ```
 
@@ -574,7 +592,7 @@ Multi-platform binaries are built automatically on every release:
 - `linux/amd64`, `linux/arm64`
 - `darwin/amd64`, `darwin/arm64`
 
-Docker images are published to `ghcr.io/bearbinary/omni-infra-provider-truenas` with multi-arch support.
+Docker images are published to `ghcr.io/cefiro-labs/omni-infra-provider-truenas` with multi-arch support.
 
 ---
 
@@ -595,7 +613,7 @@ Yes — VMs share your NAS hardware (CPU, RAM, disk). Start small and monitor. Y
 <details>
 <summary><strong>How much disk space do the VMs use?</strong></summary>
 
-Talos ISO: ~100 MB (cached once). Control plane: ~10 GB each. Worker: 40-100 GB each. All ZFS-compressed — actual usage is often less.
+Talos ISO: ~100 MB (cached once). Control plane: from 20 GB each. Worker: 40-100 GB each. All ZFS-compressed — actual usage is often less.
 </details>
 
 <details>
@@ -636,10 +654,10 @@ For more questions, see the [Getting Started FAQ](docs/getting-started.md#faq).
 
 ## Contributing
 
-We use an **issues-only** contribution model — no pull requests. Open an issue describing what you'd like, and optionally prototype in a fork. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
 
-Built by [Bear Binary](https://github.com/bearbinary).
+Created by [Bear Binary](https://github.com/bearbinary). This fork is maintained by [Cefiro Labs](https://github.com/Cefiro-Labs).

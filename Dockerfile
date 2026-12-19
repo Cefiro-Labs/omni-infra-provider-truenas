@@ -11,9 +11,9 @@ FROM gcr.io/distroless/static-debian12@sha256:a9329520abc449e3b14d5bc3a6ffae065b
 
 LABEL org.opencontainers.image.title="omni-infra-provider-truenas" \
       org.opencontainers.image.description="TrueNAS SCALE infrastructure provider for Sidero Omni" \
-      org.opencontainers.image.url="https://github.com/bearbinary/omni-infra-provider-truenas" \
-      org.opencontainers.image.source="https://github.com/bearbinary/omni-infra-provider-truenas" \
-      org.opencontainers.image.vendor="Bear Binary" \
+      org.opencontainers.image.url="https://github.com/Cefiro-Labs/omni-infra-provider-truenas" \
+      org.opencontainers.image.source="https://github.com/Cefiro-Labs/omni-infra-provider-truenas" \
+      org.opencontainers.image.vendor="Cefiro Labs" \
       org.opencontainers.image.licenses="MIT"
 
 ARG TARGETARCH
