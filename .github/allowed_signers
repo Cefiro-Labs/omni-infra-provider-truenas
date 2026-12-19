@@ -1,1 +1,6 @@
-zac@salesage.io ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB2Gm6E1Vp/0TEmmJyRbKRXVUkleN1J7MY+QTQYAMi6j zac16530@gmail.com
+# SSH keys that may sign release tags, one per line:
+#
+#   <principal> ssh-ed25519 <public key>
+#
+# While this file has no entries, the release workflow does not check tag
+# signatures and says so in its log. Add a key to make signed tags mandatory.

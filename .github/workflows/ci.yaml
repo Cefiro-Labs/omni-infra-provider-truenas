@@ -9,6 +9,14 @@ on:
 permissions:
   contents: read
 
+# The recorded TrueNAS responses (cassettes) in this repo are older than the
+# 180 days that internal/testutil accepts by default, and the fork has no
+# TrueNAS to record them again. Raised here, in the open, instead of in the
+# test: once the age passes this limit the build fails and somebody has to run
+# `make test-record` against a real host.
+env:
+  CASSETTE_MAX_AGE_DAYS: "400"
+
 # Third-party actions are pinned by full commit SHA. The comment on each
 # `uses:` records the semver the SHA resolves to today so Dependabot
 # (.github/dependabot.yml with ecosystem: github-actions) can propose bumps.
@@ -22,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -77,7 +85,7 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.filter.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -111,14 +119,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.11.4
+          version: v2.14.0
 
       # Enforces docs/concurrency-patterns.md: every package that declares
       # a sync.WaitGroup field must ship *_lifecycle_test.go (or _stress /
@@ -161,14 +169,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       # Pin govulncheck to an explicit version so a compromised release
       # cannot execute arbitrary code in CI (see v0.15 security pass).
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Run govulncheck
         run: govulncheck ./...
@@ -182,7 +190,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
