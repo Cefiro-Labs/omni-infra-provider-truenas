@@ -2,8 +2,11 @@
 package provisioner
 
 import (
+	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/cosi-project/runtime/pkg/state"
 
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/client"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/resources"
@@ -16,7 +19,7 @@ type ProviderConfig struct {
 	DefaultPool             string
 	DefaultNetworkInterface string // Bridge, VLAN, or physical interface for VM NICs
 	DefaultBootMethod       string
-	GracefulShutdownTimeout time.Duration // How long to wait for ACPI shutdown before force (default: 30s, 0=force immediately)
+	GracefulShutdownTimeout time.Duration // How long to wait for ACPI shutdown before force (0 or negative: force immediately)
 	PollInterval            time.Duration // How often to poll VM state during graceful shutdown (default: 2s)
 	MaxErrorRecoveries      int           // Max consecutive ERROR state recoveries before deprovisioning a VM (default: 5, negative=disable)
 	MaxStartOOMAttempts     int           // Max consecutive vm.start ENOMEM retries before returning a permanent error (default: 5, negative=disable)
@@ -46,10 +49,43 @@ type Provisioner struct {
 	// across reconciles for the same request.
 	oomMu     sync.Mutex
 	oomCounts map[string]int
+
+	// machineState reads the provider's own Machine resources in Omni, which
+	// hold the addresses assigned from IP pools.
+	machineState state.State
+
+	// operatorState reads clusters in Omni. It needs an Operator key and is nil
+	// without one.
+	operatorState state.State
+
+	// ipMu serializes IP pool allocations. pendingIPs are the addresses handed
+	// out by this process, which Omni may not have stored yet.
+	ipMu       sync.Mutex
+	pendingIPs map[netip.Addr]string
+
+	// passthroughMu is held from picking a free host device until it is
+	// attached, so two machines never get the same one.
+	passthroughMu sync.Mutex
+}
+
+// Option configures optional dependencies of a Provisioner.
+type Option func(*Provisioner)
+
+// WithMachineState sets the Omni state opened with the provider's own key. It is
+// required for IP pools.
+func WithMachineState(st state.State) Option {
+	return func(p *Provisioner) { p.machineState = st }
+}
+
+// WithOperatorState sets an Omni state opened with an Operator key. With it, the
+// Talos config format is chosen by the version a cluster was created with
+// instead of the version of the machine.
+func WithOperatorState(st state.State) Option {
+	return func(p *Provisioner) { p.operatorState = st }
 }
 
 // NewProvisioner creates a new TrueNAS provisioner.
-func NewProvisioner(c *client.Client, cfg ProviderConfig) *Provisioner {
+func NewProvisioner(c *client.Client, cfg ProviderConfig, opts ...Option) *Provisioner {
 	if cfg.MaxErrorRecoveries == 0 {
 		cfg.MaxErrorRecoveries = 5
 	}
@@ -58,14 +94,21 @@ func NewProvisioner(c *client.Client, cfg ProviderConfig) *Provisioner {
 		cfg.MaxStartOOMAttempts = 5
 	}
 
-	return &Provisioner{
+	p := &Provisioner{
 		client:         c,
 		config:         cfg,
 		activeImageIDs: make(map[string]bool),
 		activeVMNames:  make(map[string]bool),
 		errorCounts:    make(map[int]int),
 		oomCounts:      make(map[string]int),
+		pendingIPs:     make(map[netip.Addr]string),
 	}
+
+	for _, opt := range opts {
+		opt(p)
+	}
+
+	return p
 }
 
 // recordVMError increments the consecutive error count for a VM.
@@ -163,6 +206,7 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 	return []provision.Step[*resources.Machine]{
 		provision.NewStep("createSchematic", p.stepCreateSchematic),
 		provision.NewStep("uploadISO", p.stepUploadISO),
+		provision.NewStep("allocateIPs", p.stepAllocateIPs),
 		provision.NewStep("createVM", p.stepCreateVM),
 		provision.NewStep("healthCheck", p.stepHealthCheck),
 	}

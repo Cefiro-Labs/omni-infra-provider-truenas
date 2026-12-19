@@ -33,7 +33,7 @@ const MinLockTTL = 30 * time.Second
 
 // Engine executes one rotation step against an Omni state client. The
 // step is the smallest unit of progress: stamp generation, take /
-// refresh / release the lock, delete a stale MachineRequest, or write
+// refresh / release the lock, tear down a stale machine, or write
 // MachineAllocation.MachineCount. The reconciler calls Execute once
 // per Candidate per tick; multiple ticks together complete a full
 // rotation cycle.
@@ -83,7 +83,7 @@ func (e *Engine) WithLockTTL(ttl time.Duration) *Engine {
 }
 
 // WithProviderID enables a defense-in-depth refetch on teardownRequest:
-// before destroying a MachineRequest, the engine verifies it still
+// before tearing a MachineRequest down, the engine verifies it still
 // carries the expected provider-ID label. Prevents the case where an
 // operator relabels a request between Plan and Execute.
 func (e *Engine) WithProviderID(providerID string) *Engine {
@@ -129,10 +129,18 @@ func (e *Engine) Execute(ctx context.Context, d Decision) error {
 		})
 
 	case ActionSurgeUp:
-		return e.withSurgeStep(ctx, d, +1)
+		return e.withSurgeStep(ctx, d, d.Candidate.MachineCount+1)
 
 	case ActionSurgeDown:
-		return e.withSurgeStep(ctx, d, -1)
+		// The machine first, the count right after. The other way round Omni
+		// could pick a machine of its own choice in between. If the second
+		// write does not happen, the next tick finds the machine leaving and
+		// restores the count.
+		if err := e.removeMachine(ctx, d.Candidate.MachineSet.Metadata().ID(), d.TargetMachineID); err != nil {
+			return err
+		}
+
+		return e.withSurgeStep(ctx, d, d.surgeNext.OriginalCount)
 
 	case ActionSurgeCycleComplete, ActionSurgeAborted:
 		return e.clearSurgeAndLock(ctx, d.Candidate)
@@ -148,7 +156,7 @@ func (e *Engine) stampGeneration(ctx context.Context, c *Candidate) error {
 	ptr := omni.NewMachineClass(c.MachineClass.Metadata().ID()).Metadata()
 
 	_, err := safe.StateUpdateWithConflicts[*omni.MachineClass](ctx, e.st, ptr, func(mc *omni.MachineClass) error {
-		mc.Metadata().Annotations().Set(AnnotationClassGeneration, c.CurrentGeneration)
+		mc.Metadata().Annotations().Set(AnnotationClassGeneration, c.ClassGeneration)
 		return nil
 	})
 	if err != nil {
@@ -158,12 +166,17 @@ func (e *Engine) stampGeneration(ctx context.Context, c *Candidate) error {
 	return nil
 }
 
-// teardownRequest deletes a MachineRequest. When the Engine was
-// constructed with WithProviderID, the request is refetched first and
-// destroyed only when its LabelInfraProviderID + LabelMachineRequestSet
-// labels still match the values Plan saw. This closes the small
-// window where an operator relabels a request between Plan and
-// Execute, redirecting the destroy to a foreign provider's resource.
+// teardownRequest asks Omni to get rid of a MachineRequest. It only marks the
+// request: the provider still has to delete the VM and holds a finalizer until
+// it did, so destroying the resource here would be refused. Omni destroys it
+// and creates the replacement.
+//
+// When the Engine was constructed with WithProviderID, the request is
+// refetched first and torn down only when its LabelInfraProviderID +
+// LabelMachineRequestSet labels still match the values Plan saw. This
+// closes the small window where an operator relabels a request between
+// Plan and Execute, redirecting the teardown to a foreign provider's
+// resource.
 func (e *Engine) teardownRequest(ctx context.Context, machineSetID, requestID string) error {
 	ptr := infraresources.NewMachineRequest(requestID).Metadata()
 
@@ -174,18 +187,53 @@ func (e *Engine) teardownRequest(ctx context.Context, machineSetID, requestID st
 		}
 
 		if pid, _ := mr.Metadata().Labels().Get(omni.LabelInfraProviderID); pid != e.providerID {
-			return fmt.Errorf("refusing to destroy MachineRequest %q: live LabelInfraProviderID=%q does not match engine providerID=%q",
+			return fmt.Errorf("refusing to tear down MachineRequest %q: live LabelInfraProviderID=%q does not match engine providerID=%q",
 				requestID, pid, e.providerID)
 		}
 
 		if msID, _ := mr.Metadata().Labels().Get(omni.LabelMachineRequestSet); msID != machineSetID {
-			return fmt.Errorf("refusing to destroy MachineRequest %q: live LabelMachineRequestSet=%q does not match expected machineset=%q",
+			return fmt.Errorf("refusing to tear down MachineRequest %q: live LabelMachineRequestSet=%q does not match expected machineset=%q",
 				requestID, msID, machineSetID)
 		}
 	}
 
-	if err := e.st.Destroy(ctx, ptr); err != nil {
-		return fmt.Errorf("destroy MachineRequest %q: %w", requestID, err)
+	if _, err := e.st.Teardown(ctx, ptr); err != nil {
+		return fmt.Errorf("tear down MachineRequest %q: %w", requestID, err)
+	}
+
+	return nil
+}
+
+// removeMachine takes a machine out of the cluster by tearing down its
+// MachineSetNode, the same thing the Omni UI does when a machine is removed
+// from a machine set. Omni then drops the machine's request as well, because
+// the count no longer asks for it.
+func (e *Engine) removeMachine(ctx context.Context, machineSetID, machineID string) error {
+	// A request that never got as far as a machine is not in the cluster.
+	// Omni removes unused requests first when the count goes down.
+	if machineID == "" {
+		return nil
+	}
+
+	node, err := safe.StateGetByID[*omni.MachineSetNode](ctx, e.st, machineID)
+	if err != nil {
+		if state.IsNotFoundError(err) {
+			return nil
+		}
+
+		return fmt.Errorf("refetch MachineSetNode %q before teardown: %w", machineID, err)
+	}
+
+	if msID, _ := node.Metadata().Labels().Get(omni.LabelMachineSet); msID != machineSetID {
+		return fmt.Errorf("refusing to remove machine %q: it belongs to machine set %q, not %q", machineID, msID, machineSetID)
+	}
+
+	if _, locked := node.Metadata().Annotations().Get(omni.MachineLocked); locked {
+		return fmt.Errorf("refusing to remove machine %q: it has been locked", machineID)
+	}
+
+	if _, err = e.st.Teardown(ctx, node.Metadata()); err != nil {
+		return fmt.Errorf("remove machine %q from machine set %q: %w", machineID, machineSetID, err)
 	}
 
 	return nil
@@ -219,7 +267,7 @@ func (e *Engine) withLock(ctx context.Context, c *Candidate, action func() error
 
 // withSurgeStep is the surge analogue of withLock. In one CAS on the
 // MachineSet: the lock is taken/refreshed, the surge-phase annotation
-// advances to the next state, and MachineCount is adjusted by delta.
+// advances to the next state, and MachineCount is set to count.
 // The lock is NOT cleared on success — the surge cycle spans multiple
 // ticks; clearing happens only when the cycle finishes
 // (ActionSurgeCycleComplete / ActionSurgeAborted → clearSurgeAndLock).
@@ -230,9 +278,10 @@ func (e *Engine) withLock(ctx context.Context, c *Candidate, action func() error
 // adjustMachineCount CAS); a crash between them would leave phase=
 // WaitUp with the count unbumped, forcing planSurge to abort the
 // cycle via AbortKindCountDriftWaitUp and re-plan on the next tick.
-// The plan-time drift check is still there as belt-and-suspenders
-// against operator/autoscaler races, but the crash window is closed.
-func (e *Engine) withSurgeStep(ctx context.Context, d Decision, delta int) error {
+//
+// The count must still be the one Plan saw. If an operator changed it in the
+// meantime the step fails and the next tick replans with their value.
+func (e *Engine) withSurgeStep(ctx context.Context, d Decision, count int) error {
 	now := e.now()
 
 	ptr := omni.NewMachineSet(d.Candidate.MachineSet.Metadata().ID()).Metadata()
@@ -243,10 +292,8 @@ func (e *Engine) withSurgeStep(ctx context.Context, d Decision, delta int) error
 			return fmt.Errorf("MachineSet %q has no MachineAllocation", ms.Metadata().ID())
 		}
 
-		next := int(alloc.MachineCount) + delta
-		if next < 0 {
-			return fmt.Errorf("MachineSet %q: surge would push MachineCount below zero (current=%d, delta=%d)",
-				ms.Metadata().ID(), alloc.MachineCount, delta)
+		if live := int(alloc.MachineCount); live != d.Candidate.MachineCount {
+			return fmt.Errorf("MachineCount changed from %d to %d since this step was planned", d.Candidate.MachineCount, live)
 		}
 
 		ms.Metadata().Annotations().Set(AnnotationRotationState,
@@ -255,13 +302,13 @@ func (e *Engine) withSurgeStep(ctx context.Context, d Decision, delta int) error
 		ms.Metadata().Annotations().Set(AnnotationSurgePhase,
 			formatSurgePhaseAnnotation(d.surgeNext))
 
-		alloc.MachineCount = uint32(next)
+		alloc.MachineCount = uint32(count)
 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("surge step %s lock+phase+count write on %q (delta=%+d): %w",
-			d.Action, d.Candidate.MachineSet.Metadata().ID(), delta, err)
+		return fmt.Errorf("surge step %s lock+phase+count write on %q (count=%d): %w",
+			d.Action, d.Candidate.MachineSet.Metadata().ID(), count, err)
 	}
 
 	return nil

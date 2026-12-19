@@ -53,12 +53,33 @@ func (p *Provisioner) Deprovision(ctx context.Context, logger *zap.Logger, machi
 		requestID = req.Metadata().ID()
 	}
 
-	if err := p.cleanupVM(ctx, logger, int(state.VmId)); err != nil {
+	vmID := int(state.VmId)
+
+	// Omni does not store the state of a failed step, so a request that never
+	// finished provisioning can have a VM and zvols the state knows nothing of.
+	untracked := requestID != "" && (vmID == 0 || state.ZvolPath == "")
+
+	if vmID == 0 && untracked {
+		vm, findErr := p.client.FindVMByName(ctx, meta.BuildVMName(meta.ProviderID, requestID))
+		if findErr != nil {
+			return fmt.Errorf("failed to look for a VM of request %q: %w", requestID, findErr)
+		}
+
+		if vm != nil && isOmniManagedVM(vm) && meta.ParseRequestIDFromDescription(vm.Description) == requestID {
+			vmID = vm.ID
+		}
+	}
+
+	if err := p.cleanupVM(ctx, logger, vmID); err != nil {
 		return err
 	}
 
 	// Cleanup must survive ctx cancellation but keep trace IDs from parent.
 	cleanupCtx := context.WithoutCancel(ctx)
+
+	if untracked {
+		p.cleanupUntrackedDatasets(cleanupCtx, logger, requestID)
+	}
 
 	// Clean up additional data disks first (order doesn't matter, but root disk last)
 	for _, zvolPath := range state.AdditionalZvolPaths {
@@ -87,15 +108,43 @@ func (p *Provisioner) Deprovision(ctx context.Context, logger *zap.Logger, machi
 	if requestID != "" {
 		p.clearOOMAttempts(meta.BuildVMName(meta.ProviderID, requestID))
 	}
-	p.clearVMErrors(int(state.VmId))
+	p.clearVMErrors(vmID)
 	p.UntrackVMName(meta.BuildVMName(meta.ProviderID, requestID))
 
 	logger.Info("deprovision complete",
-		zap.Int("vm_id", int(state.VmId)),
+		zap.Int("vm_id", vmID),
 		zap.String("zvol_path", state.ZvolPath),
 	)
 
 	return nil
+}
+
+// cleanupUntrackedDatasets deletes the zvols and datasets tagged with a request
+// ID, whatever the state says. Best effort: the periodic orphan cleanup finds
+// whatever is left.
+func (p *Provisioner) cleanupUntrackedDatasets(ctx context.Context, logger *zap.Logger, requestID string) {
+	datasets, err := p.client.ListManagedZvols(ctx)
+	if err != nil {
+		logger.Warn("could not look for leftover zvols — the periodic cleanup will remove them", zap.Error(err))
+
+		return
+	}
+
+	seeds, err := p.client.ListManagedSeeds(ctx)
+	if err != nil {
+		logger.Warn("could not look for leftover network settings — the periodic cleanup will remove them", zap.Error(err))
+	}
+
+	for _, dataset := range append(datasets, seeds...) {
+		if dataset.RequestID != requestID {
+			continue
+		}
+
+		if err := p.cleanupZvol(ctx, logger, dataset.Path, requestID); err != nil {
+			logger.Warn("could not delete a leftover dataset — the periodic cleanup will remove it",
+				zap.String("path", dataset.Path), zap.Error(err))
+		}
+	}
 }
 
 func (p *Provisioner) cleanupVM(ctx context.Context, logger *zap.Logger, vmID int) error {
@@ -118,13 +167,14 @@ func (p *Provisioner) cleanupVM(ctx context.Context, logger *zap.Logger, vmID in
 	}
 
 	stopped := p.gracefullyStopVM(ctx, logger, vmID)
+	graceful := p.config.GracefulShutdownTimeout > 0
 
 	gracefulAttrs := metric.WithAttributes(attribute.String("provider_id", meta.ProviderID))
 	if stopped {
 		if telemetry.GracefulShutdownSuccess != nil {
 			telemetry.GracefulShutdownSuccess.Add(ctx, 1, gracefulAttrs)
 		}
-	} else if telemetry.GracefulShutdownTimeout != nil {
+	} else if graceful && telemetry.GracefulShutdownTimeout != nil {
 		telemetry.GracefulShutdownTimeout.Add(ctx, 1, gracefulAttrs)
 	}
 
@@ -175,7 +225,13 @@ func (p *Provisioner) fetchOwnedVM(ctx context.Context, logger *zap.Logger, vmID
 // gracefullyStopVM issues an ACPI stop and waits up to the configured timeout
 // for the VM to enter STOPPED. Returns true on graceful exit, false on
 // timeout / ctx cancel — the caller is responsible for force-stop on false.
+//
+// A timeout of zero or less skips the graceful attempt altogether.
 func (p *Provisioner) gracefullyStopVM(ctx context.Context, logger *zap.Logger, vmID int) bool {
+	if p.config.GracefulShutdownTimeout <= 0 {
+		return false
+	}
+
 	logger.Debug("requesting graceful VM shutdown", zap.Int("vm_id", vmID))
 
 	if err := p.client.StopVM(ctx, vmID, false); err != nil && !isNotFound(err) {
@@ -183,16 +239,7 @@ func (p *Provisioner) gracefullyStopVM(ctx context.Context, logger *zap.Logger, 
 		logger.Debug("graceful shutdown signal failed, will force stop", zap.Int("vm_id", vmID), zap.Error(err))
 	}
 
-	// GracefulShutdownTimeout < 0 means force-stop immediately (skip graceful).
-	gracefulTimeout := p.config.GracefulShutdownTimeout
-	if gracefulTimeout < 0 {
-		gracefulTimeout = 0
-	}
-	if gracefulTimeout == 0 {
-		gracefulTimeout = 30 * time.Second
-	}
-
-	return p.waitForGracefulStop(ctx, logger, vmID, gracefulTimeout)
+	return p.waitForGracefulStop(ctx, logger, vmID, p.config.GracefulShutdownTimeout)
 }
 
 // waitForGracefulStop polls the VM state until it's STOPPED or the timeout/context expires.

@@ -44,11 +44,17 @@ type Candidate struct {
 	// before constructing one.
 	Config *Config
 
-	// CurrentGeneration is the canonical hash computed from
-	// MachineClass.AutoProvision at discovery time. Stamped onto the
-	// MachineClass as AnnotationClassGeneration once the reconciler
-	// processes this candidate.
+	// CurrentGeneration is the canonical hash a request created now
+	// would have. Omni copies the MachineClass into the set's
+	// MachineRequestSet and creates requests from that copy, so the hash
+	// is taken from the copy: comparing with the class itself would call
+	// a brand-new request stale while Omni has not updated the copy yet.
+	// Falls back to the class when the MachineRequestSet does not exist.
 	CurrentGeneration string
+
+	// ClassGeneration is the hash of MachineClass.AutoProvision. Stamped
+	// onto the MachineClass as AnnotationClassGeneration.
+	ClassGeneration string
 
 	// MachineCount is MachineSet.MachineAllocation.MachineCount at
 	// discovery time. Used for the min-healthy floor check and for
@@ -77,12 +83,28 @@ type RequestStatus struct {
 	// requests are rotation candidates; fresh ones are left alone.
 	Stale bool
 
-	// Stage is the MachineRequestStatus stage at discovery time when
-	// available. The reconciler refuses to count a PROVISIONING or
-	// FAILED request toward the healthy floor — they aren't yet
-	// serving workload. UNKNOWN when no MachineRequestStatus has been
-	// written yet (very early in a request's life).
+	// Stage is the MachineRequestStatus stage at discovery time.
+	// PROVISIONED only says that the VM was created and started — see
+	// Ready for whether the node is up. UNKNOWN when no
+	// MachineRequestStatus has been written yet (very early in a
+	// request's life).
 	Stage specs.MachineRequestStatusSpec_Stage
+
+	// MachineID is the Omni machine (its UUID) the provider created for
+	// this request. Empty until the VM exists.
+	MachineID string
+
+	// Ready reports that the machine is a member of the cluster and Omni
+	// sees it ready. Only these count as healthy.
+	Ready bool
+
+	// Leaving reports that the request or the machine's membership in
+	// the cluster is being torn down.
+	Leaving bool
+
+	// Locked reports that an operator locked the machine in Omni. A
+	// locked machine is never replaced.
+	Locked bool
 
 	// CreatedAt is the request's COSI creation timestamp. Used to sort
 	// Candidate.Requests in stable order and to break ties when
@@ -212,10 +234,30 @@ func (d *Discoverer) Discover(ctx context.Context) ([]Candidate, error) {
 			continue
 		}
 
+		// The requests of another provider are not visible here, so a set
+		// of that class would look permanently short of machines.
+		if owner := mc.TypedSpec().Value.GetAutoProvision().GetProviderId(); owner != d.providerID {
+			d.logger.Debug("skipping MachineClass: provisioned by another provider",
+				zap.String("machineclass", mc.Metadata().ID()),
+				zap.String("provider", owner),
+			)
+
+			continue
+		}
+
 		optedIn[mc.Metadata().ID()] = optedInClass{class: mc, config: cfg, generation: gen}
 	}
 
 	if len(optedIn) == 0 {
+		return nil, nil
+	}
+
+	blocked, err := d.clusterBlocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if blocked {
 		return nil, nil
 	}
 
@@ -228,19 +270,13 @@ func (d *Discoverer) Discover(ctx context.Context) ([]Candidate, error) {
 		return nil, fmt.Errorf("list MachineSets for cluster %q: %w", d.cluster, err)
 	}
 
-	// One ListAll of MachineRequestStatuses for this provider per tick.
-	// Replaces a per-request StateGetByID call (the N+1 pattern) — for
-	// R total requests on the provider, drops API round-trips from O(R)
-	// to O(1). Build an ID→Stage map; classifyRequests does map lookups.
-	stageByID, err := d.listRequestStages(ctx)
+	// One list per resource type and tick, instead of one Get per machine.
+	// A failure ends the tick: without this view every machine would look
+	// unhealthy or every victim unlocked, and neither is a safe basis for
+	// removing one.
+	view, err := d.listClusterView(ctx)
 	if err != nil {
-		// Treat ListAll failure as non-fatal: every request becomes
-		// UNKNOWN. The reconciler tick logs the cause and retries.
-		d.logger.Warn("MachineRequestStatus listing failed; treating all requests as UNKNOWN this tick",
-			zap.Error(err),
-		)
-
-		stageByID = nil
+		return nil, err
 	}
 
 	candidates := make([]Candidate, 0, sets.Len())
@@ -268,7 +304,27 @@ func (d *Discoverer) Discover(ctx context.Context) ([]Candidate, error) {
 			continue
 		}
 
-		reqs, err := d.classifyRequests(ctx, ms.Metadata().ID(), entry.generation, stageByID)
+		if ms.Metadata().Phase() != resource.PhaseRunning {
+			continue
+		}
+
+		// Both strategies rely on Omni replacing a machine to keep the
+		// count, which it only does for a static one.
+		if allocation.GetAllocationType() != specs.MachineSetSpec_MachineAllocation_Static {
+			d.logger.Warn("skipping MachineSet: rotation needs a fixed machine count",
+				zap.String("machineset", ms.Metadata().ID()),
+				zap.String("allocation_type", allocation.GetAllocationType().String()),
+			)
+
+			continue
+		}
+
+		target, ok := view.targetGeneration[ms.Metadata().ID()]
+		if !ok {
+			target = entry.generation
+		}
+
+		reqs, err := d.classifyRequests(ctx, ms.Metadata().ID(), target, view)
 		if err != nil {
 			d.logger.Warn("skipping MachineSet: request enumeration failed",
 				zap.String("machineset", ms.Metadata().ID()),
@@ -282,7 +338,8 @@ func (d *Discoverer) Discover(ctx context.Context) ([]Candidate, error) {
 			MachineSet:        ms,
 			MachineClass:      entry.class,
 			Config:            entry.config,
-			CurrentGeneration: entry.generation,
+			CurrentGeneration: target,
+			ClassGeneration:   entry.generation,
 			MachineCount:      int(allocation.GetMachineCount()),
 			Requests:          reqs,
 		})
@@ -291,41 +348,121 @@ func (d *Discoverer) Discover(ctx context.Context) ([]Candidate, error) {
 	return candidates, nil
 }
 
-// listRequestStages fetches every MachineRequestStatus owned by this
-// provider and returns an ID→Stage map. Used by Discover to replace
-// the per-MachineRequest StateGetByID call inside classifyRequests
-// (the N+1 pattern that, on a 30-request cluster ticking every 30s,
-// produced ~120 extra Get round-trips per minute).
-func (d *Discoverer) listRequestStages(ctx context.Context) (map[string]specs.MachineRequestStatusSpec_Stage, error) {
+// clusterBlocked reports whether the cluster is locked in Omni or on its way
+// out. Omni itself stops changing the machines of a locked cluster, so a
+// rotation started now would not get past its first step.
+func (d *Discoverer) clusterBlocked(ctx context.Context) (bool, error) {
+	cluster, err := safe.StateGetByID[*omni.Cluster](ctx, d.st, d.cluster)
+	if err != nil {
+		if state.IsNotFoundError(err) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("get Cluster %q: %w", d.cluster, err)
+	}
+
+	if cluster.Metadata().Phase() != resource.PhaseRunning {
+		return true, nil
+	}
+
+	if _, locked := cluster.Metadata().Annotations().Get(omni.ClusterLocked); locked {
+		d.logger.Debug("cluster is locked, not rotating", zap.String("cluster", d.cluster))
+
+		return true, nil
+	}
+
+	return false, nil
+}
+
+// clusterView is what Omni knows about the machines of the cluster, indexed
+// for classifyRequests.
+type clusterView struct {
+	// requestStatus by MachineRequest ID.
+	requestStatus map[string]*specs.MachineRequestStatusSpec
+
+	// readyMachines, leavingMachines and lockedMachines by machine ID.
+	readyMachines   map[string]bool
+	leavingMachines map[string]bool
+	lockedMachines  map[string]bool
+
+	// targetGeneration by MachineSet ID, from the MachineRequestSet.
+	targetGeneration map[string]string
+}
+
+func (d *Discoverer) listClusterView(ctx context.Context) (clusterView, error) {
+	view := clusterView{
+		requestStatus:    map[string]*specs.MachineRequestStatusSpec{},
+		readyMachines:    map[string]bool{},
+		leavingMachines:  map[string]bool{},
+		lockedMachines:   map[string]bool{},
+		targetGeneration: map[string]string{},
+	}
+
 	statuses, err := safe.StateListAll[*infraresources.MachineRequestStatus](
 		ctx,
 		d.st,
 		state.WithLabelQuery(resource.LabelEqual(omni.LabelInfraProviderID, d.providerID)),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list MachineRequestStatuses: %w", err)
+		return view, fmt.Errorf("list MachineRequestStatuses: %w", err)
 	}
 
-	out := make(map[string]specs.MachineRequestStatusSpec_Stage, statuses.Len())
-
-	it := statuses.Iterator() //nolint:staticcheck
-	for it.Next() {
-		mrs := it.Value()
-		out[mrs.Metadata().ID()] = mrs.TypedSpec().Value.GetStage()
+	for status := range statuses.All() {
+		view.requestStatus[status.Metadata().ID()] = status.TypedSpec().Value
 	}
 
-	return out, nil
+	inCluster := state.WithLabelQuery(resource.LabelEqual(omni.LabelCluster, d.cluster))
+
+	machines, err := safe.StateListAll[*omni.ClusterMachineStatus](ctx, d.st, inCluster)
+	if err != nil {
+		return view, fmt.Errorf("list ClusterMachineStatuses for cluster %q: %w", d.cluster, err)
+	}
+
+	for machine := range machines.All() {
+		if machine.Metadata().Phase() != resource.PhaseRunning {
+			view.leavingMachines[machine.Metadata().ID()] = true
+		}
+
+		view.readyMachines[machine.Metadata().ID()] = machine.TypedSpec().Value.GetReady()
+	}
+
+	nodes, err := safe.StateListAll[*omni.MachineSetNode](ctx, d.st, inCluster)
+	if err != nil {
+		return view, fmt.Errorf("list MachineSetNodes for cluster %q: %w", d.cluster, err)
+	}
+
+	for node := range nodes.All() {
+		if node.Metadata().Phase() != resource.PhaseRunning {
+			view.leavingMachines[node.Metadata().ID()] = true
+		}
+
+		if _, locked := node.Metadata().Annotations().Get(omni.MachineLocked); locked {
+			view.lockedMachines[node.Metadata().ID()] = true
+		}
+	}
+
+	requestSets, err := safe.StateListAll[*omni.MachineRequestSet](ctx, d.st)
+	if err != nil {
+		return view, fmt.Errorf("list MachineRequestSets: %w", err)
+	}
+
+	for requestSet := range requestSets.All() {
+		gen, genErr := generationFromMachineRequestSet(requestSet)
+		if genErr != nil {
+			return view, fmt.Errorf("MachineRequestSet %q: %w", requestSet.Metadata().ID(), genErr)
+		}
+
+		view.targetGeneration[requestSet.Metadata().ID()] = gen
+	}
+
+	return view, nil
 }
 
 // classifyRequests lists this provider's MachineRequests scoped to the
 // given MachineSet and hashes each one's spec to decide fresh-vs-stale.
 // Sorts the result by CreatedAt ascending so the engine's victim picker
 // gets oldest-first ordering for free.
-//
-// stageByID is the per-tick pre-fetched ID→Stage map from
-// listRequestStages. Pass nil to default every request to UNKNOWN
-// (used when the listing failed earlier in Discover).
-func (d *Discoverer) classifyRequests(ctx context.Context, machineSetID, currentGen string, stageByID map[string]specs.MachineRequestStatusSpec_Stage) ([]RequestStatus, error) {
+func (d *Discoverer) classifyRequests(ctx context.Context, machineSetID, currentGen string, view clusterView) ([]RequestStatus, error) {
 	reqs, err := safe.StateListAll[*infraresources.MachineRequest](
 		ctx,
 		d.st,
@@ -346,26 +483,22 @@ func (d *Discoverer) classifyRequests(ctx context.Context, machineSetID, current
 
 		gen, err := generationFromMachineRequest(mr)
 		if err != nil {
-			d.logger.Warn("skipping MachineRequest: hash failed",
-				zap.String("request", mr.Metadata().ID()),
-				zap.Error(err),
-			)
-
-			continue
+			return nil, fmt.Errorf("MachineRequest %q: %w", mr.Metadata().ID(), err)
 		}
 
-		stage := specs.MachineRequestStatusSpec_UNKNOWN
-		if stageByID != nil {
-			if s, ok := stageByID[mr.Metadata().ID()]; ok {
-				stage = s
-			}
-		}
+		// The getters of a nil status return UNKNOWN and an empty ID.
+		status := view.requestStatus[mr.Metadata().ID()]
+		machineID := status.GetId()
 
 		out = append(out, RequestStatus{
 			Request:    mr,
 			Generation: gen,
 			Stale:      gen != currentGen,
-			Stage:      stage,
+			Stage:      status.GetStage(),
+			MachineID:  machineID,
+			Ready:      machineID != "" && view.readyMachines[machineID],
+			Leaving:    mr.Metadata().Phase() != resource.PhaseRunning || view.leavingMachines[machineID],
+			Locked:     view.lockedMachines[machineID],
 			CreatedAt:  mr.Metadata().Created(),
 		})
 	}
@@ -424,20 +557,35 @@ func (d *Discoverer) checkRoleMismatch(ms *omni.MachineSet, declared Role) bool 
 	}
 }
 
-// FreshCount returns the number of fresh, provisioned requests in the
-// candidate. Used by the engine to enforce min-healthy before taking a
-// destructive step.
+// FreshCount returns the number of machines that already have the current
+// configuration and are up and staying.
 func (c Candidate) FreshCount() int {
 	n := 0
 
 	for _, r := range c.Requests {
-		if !r.Stale && r.Stage == specs.MachineRequestStatusSpec_PROVISIONED {
+		if !r.Stale && r.healthy() {
 			n++
 		}
 	}
 
 	return n
 }
+
+// HealthyCount returns the number of machines that are up and staying,
+// whatever their configuration. The min-healthy floor applies to them.
+func (c Candidate) HealthyCount() int {
+	n := 0
+
+	for _, r := range c.Requests {
+		if r.healthy() {
+			n++
+		}
+	}
+
+	return n
+}
+
+func (r RequestStatus) healthy() bool { return r.Ready && !r.Leaving }
 
 // StaleRequests returns the subset of Requests that are stale. Order is
 // preserved (oldest-first).
@@ -604,6 +752,19 @@ func generationFromMachineClass(mc *omni.MachineClass) (string, error) {
 		ap.GetGrpcTunnel().String(),
 		ap.GetKernelArgs(),
 		metaValuesToStringSlice(ap.GetMetaValues()),
+	)
+}
+
+// generationFromMachineRequestSet hashes the copy of the MachineClass that Omni
+// creates new requests from.
+func generationFromMachineRequestSet(mrs *omni.MachineRequestSet) (string, error) {
+	spec := mrs.TypedSpec().Value
+
+	return MachineRequestGeneration(
+		spec.GetProviderData(),
+		spec.GetGrpcTunnel().String(),
+		spec.GetKernelArgs(),
+		metaValuesToStringSlice(spec.GetMetaValues()),
 	)
 }
 

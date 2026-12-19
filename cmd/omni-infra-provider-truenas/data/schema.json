@@ -7,7 +7,23 @@
       "minimum": 1,
       "maximum": 512,
       "default": 2,
-      "description": "Number of virtual CPUs"
+      "description": "Total number of virtual CPUs"
+    },
+    "cores": {
+      "type": ["integer", "null"],
+      "title": "Cores per Socket",
+      "minimum": 0,
+      "maximum": 512,
+      "default": 0,
+      "description": "Optional CPU topology shown to the guest. cpus stays the total number of virtual CPUs, so it must be a multiple of cores × threads. Leave at 0 for one core per socket."
+    },
+    "threads": {
+      "type": ["integer", "null"],
+      "title": "Threads per Core",
+      "minimum": 0,
+      "maximum": 512,
+      "default": 0,
+      "description": "Optional CPU topology shown to the guest. Leave at 0 for one thread per core."
     },
     "memory": {
       "type": "integer",
@@ -35,6 +51,13 @@
       "default": 40,
       "description": "Root disk size in GiB (max 1 PiB). Must be at least 20 GiB — control-plane nodes need room for the Talos image plus kube-apiserver, etcd, scheduler, controller-manager, CNI, and CoreDNS image pulls during bootstrap. Undersized root disks trigger kubelet image GC mid-install and etcd never comes up."
     },
+    "disk_iotype": {
+      "type": "string",
+      "title": "Disk I/O Type",
+      "enum": ["THREADS", "NATIVE", "IO_URING"],
+      "default": "THREADS",
+      "description": "QEMU I/O backend of the VM's disks. THREADS is the TrueNAS default; IO_URING usually has lower latency on NVMe pools. Individual additional disks can override it."
+    },
     "pool": {
       "type": "string",
       "title": "ZFS Pool",
@@ -56,11 +79,36 @@
       "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
       "description": "Host network interface for the VM NIC. Can be a bridge (e.g., br0, br100), VLAN interface (e.g., vlan100), or physical interface (e.g., enp5s0). Run 'midclt call vm.device.nic_attach_choices' on TrueNAS to see available options."
     },
+    "ip_pool": {
+      "type": "string",
+      "title": "Static IP Pool",
+      "maxLength": 64,
+      "pattern": "^([0-9.]+-[0-9.]+/[0-9]{1,2}|[0-9.]+/[0-9]{1,2})?$",
+      "examples": ["192.168.1.50-192.168.1.99/24"],
+      "description": "Give each machine a static IPv4 address from this range instead of using DHCP. Write a range with its prefix length (192.168.1.50-192.168.1.99/24) or a whole subnet (10.20.0.0/24). Needs gateway. Keep the range out of your DHCP server's scope: the provider only knows the addresses it handed out itself. Docs: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/static-ips.md"
+    },
+    "gateway": {
+      "type": "string",
+      "title": "Gateway",
+      "maxLength": 45,
+      "examples": ["192.168.1.1"],
+      "description": "Default gateway of the primary NIC. Required with ip_pool and rejected without it."
+    },
+    "nameservers": {
+      "type": "array",
+      "title": "Nameservers",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "maxLength": 45
+      },
+      "description": "DNS servers for machines with a static address. Only with ip_pool. Leave empty for the ones built into Talos (1.1.1.1 and 8.8.8.8)."
+    },
     "advertised_subnets": {
       "type": "string",
       "title": "Advertised Subnets",
       "maxLength": 1024,
-      "description": "Pin etcd/kubelet to specific subnets when multiple NICs are present. Comma-separated CIDRs (e.g., 192.168.100.0/24). Required for stable multi-NIC clusters; auto-detected for single-NIC VMs. Docs: https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/docs/multihoming.md"
+      "description": "Pin etcd/kubelet to specific subnets when multiple NICs are present. Comma-separated CIDRs (e.g., 192.168.100.0/24). Required for stable multi-NIC clusters; auto-detected for single-NIC VMs. Docs: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/multihoming.md"
     },
     "storage_disk_size": {
       "type": ["integer", "null"],
@@ -68,7 +116,7 @@
       "minimum": 0,
       "maximum": 1048576,
       "default": 0,
-      "description": "Optional. Add a dedicated data disk for persistent storage (Longhorn). Control planes typically leave this at 0 or blank. Minimum size when set is 5 GiB. Install Longhorn via Helm after cluster provisioning. Docs: https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/docs/storage.md"
+      "description": "Optional. Add a dedicated data disk for persistent storage (Longhorn). Control planes typically leave this at 0 or blank. Minimum size when set is 5 GiB. Install Longhorn via Helm after cluster provisioning. Docs: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/storage.md"
     },
     "encrypted": {
       "type": "boolean",
@@ -89,6 +137,64 @@
       "enum": ["amd64", "arm64"],
       "default": "amd64",
       "description": "CPU architecture"
+    },
+    "tpm": {
+      "type": "boolean",
+      "title": "TPM 2.0",
+      "default": false,
+      "description": "Add an emulated TPM 2.0 device, for example for TPM-sealed disk encryption. The TPM state stays on the TrueNAS host and is deleted with the VM."
+    },
+    "cpuset": {
+      "type": "string",
+      "title": "Host CPUs",
+      "maxLength": 1024,
+      "pattern": "^([0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*)?$",
+      "examples": ["0-3,8-11"],
+      "description": "Advanced. Restrict the VM to these host CPUs. Every machine of the class shares them."
+    },
+    "pin_vcpus": {
+      "type": "boolean",
+      "title": "Pin Virtual CPUs",
+      "default": false,
+      "description": "Advanced. Bind each virtual CPU to one host CPU of cpuset. cpuset must list exactly as many CPUs as the VM has."
+    },
+    "nodeset": {
+      "type": "string",
+      "title": "NUMA Nodes",
+      "maxLength": 1024,
+      "pattern": "^([0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*)?$",
+      "examples": ["0"],
+      "description": "Advanced. Allocate the VM's memory from these NUMA nodes."
+    },
+    "pci_devices": {
+      "type": "array",
+      "title": "PCI Passthrough",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:._-]*$"
+      },
+      "description": "Host PCI devices to pass through, such as a GPU or an HBA: 0000:01:00.0, or 0000:01:00 for every function of the card. Needs IOMMU enabled on the host. A device belongs to one VM at a time. Docs: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/passthrough.md"
+    },
+    "pci_devices_per_machine": {
+      "type": ["integer", "null"],
+      "title": "PCI Devices per Machine",
+      "minimum": 0,
+      "maximum": 16,
+      "default": 0,
+      "description": "How many of the listed PCI devices each machine gets. Set to 1 and list several identical GPUs to give each worker one that is free. 0 gives every machine all of them, which only suits a single machine."
+    },
+    "usb_devices": {
+      "type": "array",
+      "title": "USB Passthrough",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "maxLength": 9,
+        "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+      },
+      "description": "Host USB devices to pass through, as vendor:product (for example 1a6e:089a). Every listed device is attached, so use it for single-machine classes."
     },
     "extensions": {
       "type": "array",
@@ -148,6 +254,12 @@
             "enum": ["xfs", "ext4"],
             "default": "xfs",
             "description": "Filesystem for the emitted UserVolumeConfig. xfs (default) is recommended for Longhorn; ext4 is available as an alternative."
+          },
+          "iotype": {
+            "type": "string",
+            "title": "I/O Type",
+            "enum": ["THREADS", "NATIVE", "IO_URING"],
+            "description": "QEMU I/O backend of this disk. Defaults to disk_iotype."
           }
         },
         "required": ["size"]
@@ -182,7 +294,14 @@
           "dhcp": {
             "type": "boolean",
             "default": true,
-            "description": "Run a DHCPv4 client on this NIC. Defaults to true; set false to attach the NIC without autoconfig (bond slave, VLAN parent, or advanced users applying their own per-node config patch). Static addresses and gateways are not supported — a MachineClass is shared across every worker in a MachineSet, so a static IP in the class would be claimed by N workers and collide. Use upstream DHCP reservations keyed off the deterministic MAC to pin specific IPs."
+            "description": "Run a DHCPv4 client on this NIC. Defaults to true; set false to attach the NIC without autoconfig (bond slave, VLAN parent, or advanced users applying their own per-node config patch). Set ip_pool instead to give each machine a static address."
+          },
+          "ip_pool": {
+            "type": "string",
+            "title": "Static IP Pool",
+            "maxLength": 64,
+            "pattern": "^([0-9.]+-[0-9.]+/[0-9]{1,2}|[0-9.]+/[0-9]{1,2})?$",
+            "description": "Give this NIC a static IPv4 address from a range (10.20.0.50-10.20.0.99/24) instead of DHCP. The default route stays on the primary NIC."
           }
         },
         "required": ["network_interface"]

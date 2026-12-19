@@ -9,7 +9,6 @@ import (
 	"github.com/cosi-project/runtime/pkg/safe"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
-	"github.com/cosi-project/runtime/pkg/state/impl/namespaced"
 	"github.com/siderolabs/omni/client/api/omni/specs"
 	infraresources "github.com/siderolabs/omni/client/pkg/omni/resources/infra"
 	"github.com/siderolabs/omni/client/pkg/omni/resources/omni"
@@ -25,7 +24,7 @@ const (
 
 func newInMemState(t *testing.T) state.State {
 	t.Helper()
-	return state.WrapCore(namespaced.NewState(inmem.Build))
+	return state.WrapCore(inmem.NewState())
 }
 
 func seedClass(t *testing.T, st state.State, id string, providerData string, ann map[string]string) *omni.MachineClass {
@@ -89,10 +88,39 @@ func seedRequest(t *testing.T, st state.State, id, machineSetID, providerData st
 	mrs := infraresources.NewMachineRequestStatus(id)
 	mrs.Metadata().Labels().Set(omni.LabelInfraProviderID, testProviderID)
 	mrs.TypedSpec().Value.Stage = stage
+	mrs.TypedSpec().Value.Id = machineOf(id)
 
 	require.NoError(t, st.Create(context.Background(), mrs))
 
+	// The machine as a member of the cluster. A provisioned one is ready
+	// unless a test changes it with setReady.
+	node := omni.NewMachineSetNode(machineOf(id), omni.NewMachineSet(machineSetID))
+	node.Metadata().Labels().Set(omni.LabelCluster, testCluster)
+	require.NoError(t, st.Create(context.Background(), node))
+
+	machine := omni.NewClusterMachineStatus(machineOf(id))
+	machine.Metadata().Labels().Set(omni.LabelCluster, testCluster)
+	machine.TypedSpec().Value.Ready = stage == specs.MachineRequestStatusSpec_PROVISIONED
+	require.NoError(t, st.Create(context.Background(), machine))
+
 	return mr
+}
+
+// machineOf returns the machine ID seedRequest gives a request.
+func machineOf(requestID string) string { return "machine-" + requestID }
+
+func setReady(t *testing.T, st state.State, requestID string, ready bool) {
+	t.Helper()
+
+	_, err := safe.StateUpdateWithConflicts(
+		context.Background(), st,
+		omni.NewClusterMachineStatus(machineOf(requestID)).Metadata(),
+		func(m *omni.ClusterMachineStatus) error {
+			m.TypedSpec().Value.Ready = ready
+			return nil
+		},
+	)
+	require.NoError(t, err)
 }
 
 // rotationOptedInAnnotations builds the canonical opt-in map for
@@ -384,8 +412,10 @@ func TestExecute_StampGeneration(t *testing.T) {
 	assert.Equal(t, candidates[0].CurrentGeneration, got)
 }
 
-// TestExecute_TeardownStale verifies the stale MachineRequest is
-// destroyed and the lock annotation is set+cleared.
+// TestExecute_TeardownStale verifies the stale MachineRequest is torn down
+// and the lock annotation is set+cleared. Torn down, not destroyed: the
+// provider holds a finalizer until the VM is deleted, and Omni refuses to
+// destroy a resource with finalizers.
 func TestExecute_TeardownStale(t *testing.T) {
 	t.Parallel()
 
@@ -394,7 +424,8 @@ func TestExecute_TeardownStale(t *testing.T) {
 	seedClass(t, st, "workers", `{"cpu":4}`, ann)
 	seedSet(t, st, "ms-workers", "workers", 2, false)
 	seedRequest(t, st, "mr-fresh", "ms-workers", `{"cpu":4}`, specs.MachineRequestStatusSpec_PROVISIONED)
-	seedRequest(t, st, "mr-stale", "ms-workers", `{"cpu":2}`, specs.MachineRequestStatusSpec_PROVISIONED)
+	stale := seedRequest(t, st, "mr-stale", "ms-workers", `{"cpu":2}`, specs.MachineRequestStatusSpec_PROVISIONED)
+	require.NoError(t, st.AddFinalizer(context.Background(), stale.Metadata(), "provider"))
 
 	d := NewDiscoverer(st, testCluster, testProviderID, zaptest.NewLogger(t))
 	candidates, err := d.Discover(context.Background())
@@ -412,10 +443,9 @@ func TestExecute_TeardownStale(t *testing.T) {
 
 	require.NoError(t, engine.Execute(context.Background(), plan))
 
-	// Verify the MachineRequest is gone (Destroy on COSI is sync for
-	// inmem state because there are no finalizers to drain).
-	_, err = safe.StateGetByID[*infraresources.MachineRequest](context.Background(), st, "mr-stale")
-	assert.Error(t, err, "stale request should be destroyed")
+	torn, err := safe.StateGetByID[*infraresources.MachineRequest](context.Background(), st, "mr-stale")
+	require.NoError(t, err)
+	assert.Equal(t, resource.PhaseTearingDown, torn.Metadata().Phase(), "stale request should be torn down")
 
 	// Verify the lock was cleared.
 	ms, err := safe.StateGetByID[*omni.MachineSet](context.Background(), st, "ms-workers")

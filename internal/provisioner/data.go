@@ -1,9 +1,12 @@
 package provisioner
 
 import (
+	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -14,11 +17,12 @@ import (
 // All NICs (primary and additional) receive a deterministic MAC derived from
 // the machine request ID so DHCP reservations survive reprovisioning.
 //
-// No static addresses or gateway fields by design. A MachineClass is shared
-// across every worker in a MachineSet, so any static IP placed here would be
-// claimed by N workers simultaneously and collide. DHCP reservations on the
-// upstream router are the sanctioned way to pin a worker to a known IP —
-// the deterministic MAC keeps the reservation stable across reprovision.
+// There is no field for a single static address by design. A MachineClass is
+// shared across every worker in a MachineSet, so one address placed here would
+// be claimed by N workers simultaneously and collide. IPPool gives each worker
+// an address of its own; without it, DHCP reservations on the upstream router
+// pin a worker to a known IP — the deterministic MAC keeps the reservation
+// stable across reprovision.
 type AdditionalNIC struct {
 	NetworkInterface string `yaml:"network_interface"` // Required: bridge, VLAN, or physical interface
 	Type             string `yaml:"type,omitempty"`    // VIRTIO (default) or E1000
@@ -34,6 +38,11 @@ type AdditionalNIC struct {
 	// Without an affirmative config, Talos brings additional NICs up with
 	// link-local IPv6 only.
 	DHCP *bool `yaml:"dhcp,omitempty"`
+
+	// IPPool gives this NIC a static address from a range, for example
+	// "10.20.0.50-10.20.0.99/24". It replaces DHCP on the NIC. No gateway: the
+	// default route stays on the primary NIC.
+	IPPool string `yaml:"ip_pool,omitempty"`
 }
 
 // AdditionalDisk describes an extra disk to attach to the VM beyond the root disk.
@@ -52,6 +61,9 @@ type AdditionalDisk struct {
 	// Filesystem for the emitted UserVolumeConfig. "xfs" (default) or "ext4".
 	// Longhorn recommends xfs for best performance on modern kernels.
 	Filesystem string `yaml:"filesystem,omitempty"`
+
+	// IOType is the QEMU I/O backend of this disk. Defaults to disk_iotype.
+	IOType string `yaml:"iotype,omitempty"`
 }
 
 type Data struct {
@@ -61,8 +73,23 @@ type Data struct {
 	Architecture     string   `yaml:"architecture,omitempty"`
 	Extensions       []string `yaml:"extensions,omitempty"` // Additional Talos system extensions beyond the defaults
 	Encrypted        bool     `yaml:"encrypted,omitempty"`  // Enable ZFS native encryption on the VM zvol
-	CPUs             int      `yaml:"cpus,omitempty"`
+	CPUs             int      `yaml:"cpus,omitempty"`       // Total virtual CPUs
 	Memory           int      `yaml:"memory,omitempty"`
+
+	// CPU topology shown to the guest. CPUs stays the total: the number of
+	// sockets is cpus / (cores × threads). Unset keeps one core per socket.
+	Cores   int `yaml:"cores,omitempty"`
+	Threads int `yaml:"threads,omitempty"`
+
+	// CPUSet restricts the VM to a set of host CPUs ("0-3,8"). With PinVCPUs
+	// each virtual CPU is bound to one of them, which needs as many host CPUs
+	// as the VM has virtual ones. NodeSet restricts its memory to NUMA nodes.
+	CPUSet   string `yaml:"cpuset,omitempty"`
+	PinVCPUs bool   `yaml:"pin_vcpus,omitempty"`
+	NodeSet  string `yaml:"nodeset,omitempty"`
+
+	// TPM adds an emulated TPM 2.0, for example for TPM-sealed disk encryption.
+	TPM bool `yaml:"tpm,omitempty"`
 
 	// MinMemory is the optional soft floor (MiB) for guest RAM. When set,
 	// TrueNAS launches the VM with `min_memory` MiB reserved and balloons
@@ -77,6 +104,26 @@ type Data struct {
 	MinMemory int `yaml:"min_memory,omitempty"`
 
 	DiskSize int `yaml:"disk_size,omitempty"`
+
+	// DiskIOType is the QEMU I/O backend of the VM's disks: THREADS (TrueNAS
+	// default), NATIVE or IO_URING.
+	DiskIOType string `yaml:"disk_iotype,omitempty"`
+
+	// PCIDevices and USBDevices pass host devices through. A device belongs to
+	// one VM at a time. PCIDevicesPerMachine is how many of the listed cards
+	// each machine gets; 0 gives every machine all of them, which only suits a
+	// single machine.
+	PCIDevices           []string `yaml:"pci_devices,omitempty"`
+	PCIDevicesPerMachine int      `yaml:"pci_devices_per_machine,omitempty"`
+	USBDevices           []string `yaml:"usb_devices,omitempty"`
+
+	// IPPool gives the primary NIC a static address from a range, for example
+	// "192.168.1.50-192.168.1.99/24", instead of DHCP. Gateway is required with
+	// it, because the node has to reach Omni. Nameservers default to the ones
+	// built into Talos.
+	IPPool      string   `yaml:"ip_pool,omitempty"`
+	Gateway     string   `yaml:"gateway,omitempty"`
+	Nameservers []string `yaml:"nameservers,omitempty"`
 
 	// DatasetPrefix is an optional ZFS dataset path under the pool.
 	// When set, zvols are created at <pool>/<dataset_prefix>/omni-vms/<request-id>
@@ -156,6 +203,10 @@ func (d *Data) ApplyDefaults(cfg ProviderConfig) {
 
 		if d.AdditionalDisks[i].Filesystem == "" {
 			d.AdditionalDisks[i].Filesystem = "xfs"
+		}
+
+		if d.AdditionalDisks[i].IOType == "" {
+			d.AdditionalDisks[i].IOType = d.DiskIOType
 		}
 	}
 }
@@ -277,6 +328,9 @@ func (d *Data) Validate() error {
 	if err := d.validateCPU(); err != nil {
 		return err
 	}
+	if err := d.validateCPUPlacement(); err != nil {
+		return err
+	}
 	if err := d.validateMemory(); err != nil {
 		return err
 	}
@@ -292,7 +346,13 @@ func (d *Data) Validate() error {
 	if err := d.validateAdditionalDisks(); err != nil {
 		return err
 	}
-	return d.validateAdditionalNICs()
+	if err := d.validatePassthrough(); err != nil {
+		return err
+	}
+	if err := d.validateAdditionalNICs(); err != nil {
+		return err
+	}
+	return d.validateAddressing()
 }
 
 func (d *Data) validateCPU() error {
@@ -302,6 +362,116 @@ func (d *Data) validateCPU() error {
 	if d.CPUs > MaxCPUs {
 		return fmt.Errorf("cpus must be <= %d, got %d", MaxCPUs, d.CPUs)
 	}
+	return nil
+}
+
+// sockets returns the number of CPU sockets of the guest.
+func (d *Data) sockets() int {
+	return d.CPUs / (max(d.Cores, 1) * max(d.Threads, 1))
+}
+
+// validateCPUPlacement checks the topology and pinning fields. They describe
+// the total of cpus, so a combination that does not add up is an error rather
+// than a VM with a different size than requested.
+func (d *Data) validateCPUPlacement() error {
+	if d.Cores < 0 || d.Threads < 0 {
+		return fmt.Errorf("cores and threads must be >= 0, got %d and %d", d.Cores, d.Threads)
+	}
+
+	if d.Cores > MaxCPUs || d.Threads > MaxCPUs {
+		return fmt.Errorf("cores and threads must be <= %d, got %d and %d", MaxCPUs, d.Cores, d.Threads)
+	}
+
+	if perSocket := max(d.Cores, 1) * max(d.Threads, 1); perSocket > 1 && (d.CPUs < perSocket || d.CPUs%perSocket != 0) {
+		return fmt.Errorf("cpus (%d) must be a multiple of cores × threads (%d) — cpus is the total number of virtual CPUs", d.CPUs, perSocket)
+	}
+
+	hostCPUs, err := countNumericSet(d.CPUSet)
+	if err != nil {
+		return fmt.Errorf("cpuset: %w", err)
+	}
+
+	if _, err = countNumericSet(d.NodeSet); err != nil {
+		return fmt.Errorf("nodeset: %w", err)
+	}
+
+	if d.PinVCPUs && hostCPUs != d.CPUs {
+		return fmt.Errorf("pin_vcpus needs exactly one host CPU per virtual CPU: cpuset has %d and cpus is %d", hostCPUs, d.CPUs)
+	}
+
+	return nil
+}
+
+// countNumericSet counts the members of a list such as "0-3,8". An empty value
+// has none.
+func countNumericSet(value string) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+
+	members := map[int]bool{}
+
+	for _, part := range strings.Split(value, ",") {
+		from, to, isRange := strings.Cut(part, "-")
+		if !isRange {
+			to = from
+		}
+
+		first, firstErr := strconv.Atoi(from)
+		last, lastErr := strconv.Atoi(to)
+
+		if firstErr != nil || lastErr != nil || first < 0 || last < first || last > 8191 {
+			return 0, fmt.Errorf("%q is not a list of numbers and ranges such as 0-3,8", value)
+		}
+
+		for n := first; n <= last; n++ {
+			members[n] = true
+		}
+	}
+
+	return len(members), nil
+}
+
+// validateIOType checks a disk I/O backend name.
+func validateIOType(field, value string) error {
+	switch value {
+	case "", "NATIVE", "THREADS", "IO_URING":
+		return nil
+	default:
+		return fmt.Errorf("%s must be THREADS, NATIVE or IO_URING, got %q", field, value)
+	}
+}
+
+// validateAddressing checks the static address settings.
+func (d *Data) validateAddressing() error {
+	for i, value := range d.Nameservers {
+		if _, err := netip.ParseAddr(value); err != nil {
+			return fmt.Errorf("nameservers[%d]: %q is not an IP address", i, value)
+		}
+	}
+
+	if d.IPPool == "" {
+		if d.Gateway != "" || len(d.Nameservers) > 0 {
+			return errors.New("gateway and nameservers only apply together with ip_pool — with DHCP, the DHCP server provides them")
+		}
+
+		return nil
+	}
+
+	pool, err := parseIPPool(d.IPPool)
+	if err != nil {
+		return fmt.Errorf("ip_pool: %w", err)
+	}
+
+	gateway, err := netip.ParseAddr(d.Gateway)
+	if err != nil {
+		return fmt.Errorf("gateway is required with ip_pool and must be an IP address, got %q", d.Gateway)
+	}
+
+	if !pool.subnet.Contains(gateway) {
+		return fmt.Errorf("gateway %s is outside the subnet of ip_pool (%s)", gateway, pool.subnet)
+	}
+
 	return nil
 }
 
@@ -342,6 +512,9 @@ func (d *Data) validateRootAndStorageDisk() error {
 	}
 	if d.DiskSize > MaxDiskSizeGiB {
 		return fmt.Errorf("disk_size must be <= %d GiB, got %d", MaxDiskSizeGiB, d.DiskSize)
+	}
+	if err := validateIOType("disk_iotype", d.DiskIOType); err != nil {
+		return err
 	}
 	if d.StorageDiskSize < 0 {
 		return fmt.Errorf("storage_disk_size must be >= 0, got %d", d.StorageDiskSize)
@@ -432,7 +605,7 @@ func validateOneAdditionalDisk(i int, disk AdditionalDisk, seenVolumeNames map[s
 	if disk.Filesystem != "" && disk.Filesystem != "xfs" && disk.Filesystem != "ext4" {
 		return fmt.Errorf("additional_disks[%d].filesystem must be \"xfs\" or \"ext4\", got %q", i, disk.Filesystem)
 	}
-	return nil
+	return validateIOType(fmt.Sprintf("additional_disks[%d].iotype", i), disk.IOType)
 }
 
 func (d *Data) validateAdditionalNICs() error {
@@ -470,6 +643,14 @@ func validateOneAdditionalNIC(i int, nic AdditionalNIC, seen map[string]bool) er
 	}
 	if nic.MTU != 0 && (nic.MTU < 576 || nic.MTU > 9216) {
 		return fmt.Errorf("additional_nics[%d]: mtu must be between 576 and 9216, got %d", i, nic.MTU)
+	}
+	if nic.IPPool != "" {
+		if nic.DHCP != nil && *nic.DHCP {
+			return fmt.Errorf("additional_nics[%d]: ip_pool and dhcp: true cannot be combined", i)
+		}
+		if _, err := parseIPPool(nic.IPPool); err != nil {
+			return fmt.Errorf("additional_nics[%d].ip_pool: %w", i, err)
+		}
 	}
 	return nil
 }

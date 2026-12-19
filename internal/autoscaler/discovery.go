@@ -221,13 +221,6 @@ func (d *Discoverer) classify(ctx context.Context, ms *omni.MachineSet, now time
 	// package) so the autoscaler subcommand can be deployed without
 	// pulling in the rotation reconciler code — the lock is a string
 	// annotation, not a Go-type contract.
-	//
-	// DARK LAUNCH: the reconciler that WRITES this annotation is gated
-	// behind NODE_ROTATION_DARK_LAUNCH (see cmd/.../noderotation.go),
-	// so this branch is inert on main in practice. Left active so
-	// operators who manually stamp the annotation for testing still get
-	// the pause behavior — and so this code is exercised in CI as soon
-	// as the dark-launch gate is lifted.
 	pausedForRotation := false
 
 	if raw, ok := ms.Metadata().Annotations().Get(rotationLockAnnotation); ok {

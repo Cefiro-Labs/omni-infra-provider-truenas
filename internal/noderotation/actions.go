@@ -20,11 +20,14 @@ type Decision struct {
 	// declined to act). Surfaced in logs at Info level.
 	Reason string
 
-	// TargetRequestID is the MachineRequest the action mutates, when
+	// TargetRequestID is the MachineRequest the action replaces, when
 	// applicable. Empty for actions that touch the MachineSet but no
-	// specific request (e.g., surge bump/drop write MachineSet, not a
-	// request).
+	// specific machine (e.g., surge-up).
 	TargetRequestID string
+
+	// TargetMachineID is the Omni machine of TargetRequestID. Empty when
+	// the request has no machine yet.
+	TargetMachineID string
 
 	// PreviousGeneration is the prior class-generation hash this
 	// rotation step is moving away from. Populated by Plan when
@@ -95,16 +98,13 @@ const (
 	// Defer.
 	ActionLockedByPriorStep = "locked-by-prior-step"
 
-	// ActionWaitingForReady — a replacement MachineRequest hasn't
-	// reached PROVISIONED yet. In-place: the MRS-spawned replacement
-	// for a torn-down stale. Surge wait-up: the surge replacement
-	// landing in the +1 slot.
+	// ActionWaitingForReady — Omni has not created a replacement yet, or
+	// its node is not ready. In-place: the replacement for a torn-down
+	// stale. Surge wait-up: the machine in the +1 slot.
 	ActionWaitingForReady = "waiting-for-ready"
 
-	// ActionWaitingForTeardown — the engine has dropped MachineCount
-	// during a surge cycle and is waiting for the MRS controller to
-	// destroy the oldest stale member (MRS's deterministic
-	// oldest-first scale-down picks our stale member).
+	// ActionWaitingForTeardown — a machine is leaving the cluster and has
+	// to be gone before the next step.
 	ActionWaitingForTeardown = "waiting-for-teardown"
 
 	// ActionMinHealthyFloor — taking the next step would drop healthy
@@ -112,9 +112,9 @@ const (
 	// or relax min-healthy.
 	ActionMinHealthyFloor = "min-healthy-floor"
 
-	// ActionTeardownStale — delete a stale MachineRequest directly
-	// (in-place strategy). The MachineRequestSet controller will
-	// spawn a replacement at the current MachineClass spec.
+	// ActionTeardownStale — tear down a stale MachineRequest (in-place
+	// strategy). Omni destroys it and creates a replacement at the
+	// current MachineClass spec.
 	ActionTeardownStale = "teardown-stale"
 
 	// ActionSurgeUp — bump MachineCount by 1 to let the MRS
@@ -122,9 +122,8 @@ const (
 	// down (surge strategy). Sets surge-phase = wait-up.
 	ActionSurgeUp = "surge-up"
 
-	// ActionSurgeDown — drop MachineCount by 1 after the surge
-	// replacement has landed. MRS picks the oldest member to destroy
-	// (which is one of our stale members by construction). Sets
+	// ActionSurgeDown — the surge replacement is ready: remove one stale
+	// machine from the cluster and restore MachineCount. Sets
 	// surge-phase = wait-down.
 	ActionSurgeDown = "surge-down"
 

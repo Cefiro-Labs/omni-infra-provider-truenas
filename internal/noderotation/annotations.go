@@ -53,7 +53,7 @@ const (
 	// AnnotationStrategy selects how rotation steps progress. Required
 	// when opting in. Values: "surge" or "in-place".
 	//
-	//   surge:    +1 new Machine → wait Ready → -1 stale. Needs free
+	//   surge:    +1 new Machine → wait until its node is ready → -1 stale. Needs free
 	//             capacity in the pool; protected by the autoscaler's
 	//             capacity gate when both features are co-deployed.
 	//   in-place: -1 stale → wait gone → +1 new. No capacity needed.
@@ -100,10 +100,9 @@ const (
 	//
 	// Value format: "<phase>:<original-count>:<unix-ts-cycle-start>".
 	//
-	// Phase = SurgePhaseWaitUp while the engine waits for the new
-	// fresh replacement to reach PROVISIONED. Phase = SurgePhaseWaitDown
-	// while the MRS controller is destroying the stale member after
-	// the count drop. original-count is the MachineCount value the
+	// Phase = SurgePhaseWaitUp while the engine waits for the node of the
+	// new machine to be ready. Phase = SurgePhaseWaitDown while Omni
+	// removes the stale machine. original-count is the MachineCount value the
 	// operator configured (preserved across the cycle so a crash mid-
 	// surge restores correctly). unix-ts-cycle-start lets operators
 	// see how long a surge has been running in `omnictl get ms -o yaml`.
@@ -120,14 +119,12 @@ type SurgePhase string
 
 const (
 	// SurgePhaseWaitUp — MachineCount has been bumped by 1; waiting
-	// for the MRS controller to spawn the replacement and for the
-	// replacement's MachineRequestStatus to reach PROVISIONED.
+	// for Omni to create the replacement and for its node to be ready.
 	SurgePhaseWaitUp SurgePhase = "wait-up"
 
-	// SurgePhaseWaitDown — MachineCount has been dropped back to
-	// original; waiting for the MRS controller to finish destroying
-	// the oldest stale request (MRS's deterministic oldest-first
-	// scale-down picks our stale member).
+	// SurgePhaseWaitDown — the stale machine was removed and
+	// MachineCount is back at the original; waiting for the machine and
+	// its request to be gone.
 	SurgePhaseWaitDown SurgePhase = "wait-down"
 )
 

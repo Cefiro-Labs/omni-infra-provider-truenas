@@ -12,6 +12,7 @@ const (
 	methodVMStart  = "vm.start"
 	methodVMStop   = "vm.stop"
 	methodVMDelete = "vm.delete"
+	methodVMUpdate = "vm.update"
 )
 
 // VM represents a TrueNAS virtual machine.
@@ -19,6 +20,7 @@ type VM struct {
 	ID          int      `json:"id"`
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
+	UUID        string   `json:"uuid,omitempty"`
 	VCPUs       int      `json:"vcpus"`
 	Memory      int      `json:"memory"` // MiB
 	Bootloader  string   `json:"bootloader"`
@@ -49,6 +51,22 @@ type CreateVMRequest struct {
 	Bootloader string `json:"bootloader"`
 	Autostart  bool   `json:"autostart"`
 	CPUMode    string `json:"cpu_mode,omitempty"` // HOST-PASSTHROUGH, HOST-MODEL, or CUSTOM (default)
+
+	// Cores and Threads describe the guest CPU topology. TrueNAS multiplies
+	// vcpus × cores × threads to get the total, so when they are set VCPUs is
+	// the number of sockets. Zero omits them and TrueNAS defaults both to 1.
+	Cores   int `json:"cores,omitempty"`
+	Threads int `json:"threads,omitempty"`
+
+	// CPUSet restricts the VM to these host CPUs ("0-3,8"), and PinVCPUs binds
+	// each virtual CPU to one of them (TrueNAS requires exactly one host CPU
+	// per virtual CPU then). NodeSet does the same for NUMA memory nodes.
+	CPUSet   string `json:"cpuset,omitempty"`
+	NodeSet  string `json:"nodeset,omitempty"`
+	PinVCPUs bool   `json:"pin_vcpus,omitempty"`
+
+	// TrustedPlatformModule adds an emulated TPM 2.0.
+	TrustedPlatformModule bool `json:"trusted_platform_module,omitempty"`
 }
 
 // CreateVM creates a new virtual machine.
@@ -61,6 +79,16 @@ func (c *Client) CreateVM(ctx context.Context, req CreateVMRequest) (*VM, error)
 	}
 
 	return &vm, nil
+}
+
+// SetVMDescription changes the description of a VM.
+// JSON-RPC method: vm.update
+func (c *Client) SetVMDescription(ctx context.Context, id int, description string) error {
+	if err := c.call(ctx, methodVMUpdate, []any{id, map[string]any{"description": description}}, nil); err != nil {
+		return fmt.Errorf("%s(%d) failed: %w", methodVMUpdate, id, err)
+	}
+
+	return nil
 }
 
 // GetVM retrieves a VM by ID.

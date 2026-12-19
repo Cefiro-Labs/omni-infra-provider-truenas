@@ -6,7 +6,6 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
-	"github.com/cosi-project/runtime/pkg/state/impl/namespaced"
 	"github.com/siderolabs/omni/client/api/omni/specs"
 	"github.com/siderolabs/omni/client/pkg/omni/resources/omni"
 	"github.com/stretchr/testify/assert"
@@ -15,13 +14,13 @@ import (
 )
 
 // newInMemOmniState builds the same style of COSI state used by the
-// singleton integration tests (state.WrapCore over a namespaced
+// singleton integration tests (state.WrapCore over an
 // in-memory backend). Every test gets a fresh state so there's no
 // cross-test bleed.
 func newInMemOmniState(t *testing.T) state.State {
 	t.Helper()
 
-	return state.WrapCore(namespaced.NewState(inmem.Build))
+	return state.WrapCore(inmem.NewState())
 }
 
 // seedMachineClass creates a MachineClass in the Omni default

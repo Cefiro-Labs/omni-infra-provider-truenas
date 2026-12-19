@@ -30,15 +30,9 @@ import (
 // and rotates members of the matching MachineSets so they boot against
 // the current spec.
 //
-// DARK LAUNCH — this code ships in the binary but the subcommand
-// refuses to start unless `NODE_ROTATION_DARK_LAUNCH=true` is set. The
-// feature is not yet approved for use; the gate exists so we can ship
-// the reconciler + autoscaler coupling to main and iterate on it
-// without any user accidentally opting in via just the annotation set.
-// Remove the gate (and this comment) when the feature is released.
-//
-// EXPERIMENTAL when enabled. Both in-place (worker) and surge (worker +
-// control-plane) strategies are supported.
+// EXPERIMENTAL. Nothing is rotated until a MachineClass opts in with the
+// node-rotation.omni/* annotations. Both in-place (worker) and surge
+// (worker + control-plane) strategies are supported.
 //
 // The reconciler does not need a TrueNAS client: it operates only on
 // Omni COSI state (MachineClass, MachineSet, MachineRequest). Keeping
@@ -46,20 +40,12 @@ import (
 // reconciler cannot stall provisioning, and operators can deploy one
 // without the other.
 func runNodeRotation(baseCtx context.Context) error {
-	if !envBool("NODE_ROTATION_DARK_LAUNCH", false) {
-		return errors.New("node-rotation is dark-launched — code ships in the binary but the subcommand is disabled by default; " +
-			"set NODE_ROTATION_DARK_LAUNCH=true only if you are an approved test operator and have read docs/node-rotation.md; " +
-			"this gate will be removed when the feature is released")
-	}
-
 	logger, err := newLogger()
 	if err != nil {
 		return fmt.Errorf("build logger: %w", err)
 	}
 
 	defer func() { _ = logger.Sync() }()
-
-	logger.Warn("node-rotation DARK LAUNCH — feature not yet released; you have opted in via NODE_ROTATION_DARK_LAUNCH=true")
 
 	// Telemetry first so every subsequent log + metric exports through
 	// the same pipeline as the provisioner. Without this, OTel meters

@@ -21,6 +21,10 @@ import (
 // otherwise quiet clusters".
 const DefaultRefreshInterval = 30 * time.Second
 
+// slowCycleAfter is when a surge cycle that is still waiting is reported as a
+// warning. Creating a VM, installing Talos and joining takes a few minutes.
+const slowCycleAfter = 30 * time.Minute
+
 // Reconciler is the long-running loop that drives rotation. Each tick:
 //  1. Discover candidates.
 //  2. For each candidate, Plan a decision.
@@ -279,6 +283,17 @@ func (r *Reconciler) logDecision(tickLogger *zap.Logger, c *Candidate, d Decisio
 	// filtered. Saves a per-Candidate alloc + walk on steady-state
 	// ActionNone ticks (the common case).
 	level := decisionLevel(d.Action)
+
+	// Waiting is normal for a few minutes. A cycle that takes much longer has
+	// a machine that does not come up or does not go away, and keeps the
+	// autoscaler paused all the while.
+	phase, inCycle := c.SurgePhase()
+
+	stuck := inCycle && level == zapcore.DebugLevel && r.engine.now().Sub(phase.CycleStartedAt) > slowCycleAfter
+	if stuck {
+		level = zapcore.WarnLevel
+	}
+
 	if !tickLogger.Core().Enabled(level) {
 		return
 	}
@@ -294,6 +309,10 @@ func (r *Reconciler) logDecision(tickLogger *zap.Logger, c *Candidate, d Decisio
 		zap.String("reason", d.Reason),
 		zap.String("class_generation", c.CurrentGeneration),
 		zap.Int("machine_count", c.MachineCount),
+	}
+
+	if inCycle {
+		fields = append(fields, zap.Time("cycle_started_at", phase.CycleStartedAt))
 	}
 
 	if d.TargetRequestID != "" {
@@ -312,7 +331,12 @@ func (r *Reconciler) logDecision(tickLogger *zap.Logger, c *Candidate, d Decisio
 		fields = append(fields, zap.Int("expected_count", d.ExpectedCount))
 	}
 
-	tickLogger.Log(level, "rotation decision", fields...)
+	message := "rotation decision"
+	if stuck {
+		message = "surge cycle is taking unusually long — set machine_count back to its original value to cancel it"
+	}
+
+	tickLogger.Log(level, message, fields...)
 }
 
 // decisionLevel picks the log level for a Decision.Action.
