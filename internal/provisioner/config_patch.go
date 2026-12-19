@@ -1,10 +1,13 @@
 package provisioner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // patchName returns a ConfigPatchRequest name unique per MachineRequest.
@@ -186,8 +189,74 @@ func buildKubeletSubnetsPatch(advertisedSubnets string) ([]byte, error) {
 	return json.Marshal(patch)
 }
 
+// talosDocument starts a standalone Talos config document.
+func talosDocument(kind string) map[string]any {
+	return map[string]any{"apiVersion": "v1alpha1", "kind": kind}
+}
+
+// marshalDocuments encodes documents as multi-document YAML.
+func marshalDocuments(docs ...map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+
+	for _, doc := range docs {
+		if err := enc.Encode(doc); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
+}
+
+// buildSubnetsPatch pins the kubelet, and etcd on control planes, to subnets in
+// the config format of the cluster:
+//
+//   - up to Talos 1.13, everything is in the v1alpha1 document;
+//   - from 1.14, the kubelet's node IP is in a KubeNodeConfig document;
+//   - from 1.15, etcd's subnets are in an EtcdMemberConfig document.
+func buildSubnetsPatch(format talosFormat, advertisedSubnets string, controlPlane bool) ([]byte, error) {
+	if !format.kubeletDocuments() {
+		if controlPlane {
+			return buildAdvertisedSubnetsPatch(advertisedSubnets)
+		}
+
+		return buildKubeletSubnetsPatch(advertisedSubnets)
+	}
+
+	subnets, err := parseAdvertisedSubnets(advertisedSubnets)
+	if err != nil || len(subnets) == 0 {
+		return nil, err
+	}
+
+	node := talosDocument("KubeNodeConfig")
+	node["nodeIP"] = map[string]any{"validSubnets": subnets}
+
+	docs := []map[string]any{node}
+
+	switch {
+	case !controlPlane:
+	case format.etcdDocuments():
+		member := talosDocument("EtcdMemberConfig")
+		member["advertisedSubnets"] = subnets
+		docs = append(docs, member)
+	default:
+		docs = append([]map[string]any{{
+			"cluster": map[string]any{"etcd": map[string]any{"advertisedSubnets": subnets}},
+		}}, docs...)
+	}
+
+	return marshalDocuments(docs...)
+}
+
 // resolveNICDHCP applies the DHCP-default policy for AdditionalNIC:
-//   - nil / unset → DHCP is enabled (golden-path default)
+//   - nil / unset → DHCP is enabled (golden-path default), unless the NIC has
+//     an ip_pool
 //   - explicit true or false wins
 //
 // Advanced users who want the NIC attached without any autoconfig (bond
@@ -195,14 +264,15 @@ func buildKubeletSubnetsPatch(advertisedSubnets string) ([]byte, error) {
 // config patch) set `dhcp: false`. For everyone else, the MachineClass
 // is shared across every worker in a MachineSet — so a single static IP
 // typed into the MachineClass would be claimed by N workers and collide.
-// DHCP + deterministic MACs + upstream DHCP reservations is the only
-// safe way to pin a shared MachineClass to specific per-worker IPs.
+// An ip_pool, or DHCP with upstream reservations for the deterministic MACs,
+// are the safe ways to give the machines of a shared MachineClass known IPs.
 func resolveNICDHCP(nic AdditionalNIC) bool {
 	if nic.DHCP != nil {
 		return *nic.DHCP
 	}
 
-	return true
+	// An address from a pool replaces DHCP.
+	return nic.IPPool == ""
 }
 
 // nicInterfaceAggregate counts configured NIC dimensions for operator-facing
@@ -211,6 +281,7 @@ func resolveNICDHCP(nic AdditionalNIC) bool {
 // were opted out of autoconfig.
 type nicInterfaceAggregate struct {
 	DHCPNICs     int // NICs with dhcp=true in the emitted patch
+	StaticNICs   int // NICs with an address from an ip_pool
 	NoConfigNICs int // NICs with explicit dhcp: false — attached, unconfigured
 }
 
@@ -254,11 +325,15 @@ func collectNICInterfaceConfigs(nics []AdditionalNIC, attachedMACs []string) ([]
 		configs = append(configs, nicInterfaceConfig{
 			mac:  mac,
 			dhcp: dhcp,
+			nic:  i + 1,
 		})
 
-		if dhcp {
+		switch {
+		case dhcp:
 			agg.DHCPNICs++
-		} else {
+		case nic.IPPool != "":
+			agg.StaticNICs++
+		default:
 			agg.NoConfigNICs++
 		}
 	}
@@ -272,11 +347,31 @@ func collectNICInterfaceConfigs(nics []AdditionalNIC, attachedMACs []string) ([]
 type nicInterfaceConfig struct {
 	mac  string
 	dhcp bool
+	// nic is the NIC index (the primary NIC is 0), which its reserved address is
+	// stored under. address is that address, empty when the NIC has no ip_pool.
+	nic     int
+	address string
+}
+
+// addStaticAddresses fills in the reserved address of every NIC that has one.
+func addStaticAddresses(configs []nicInterfaceConfig, allocations map[string]ipAllocation) error {
+	for i := range configs {
+		address, err := allocatedAddress(allocations, configs[i].nic)
+		if err != nil {
+			return err
+		}
+
+		if address.IsValid() {
+			configs[i].address = address.String()
+		}
+	}
+
+	return nil
 }
 
 // buildAdditionalNICInterfacesPatch returns a Talos machine config patch
-// that configures every supplied additional NIC (DHCP, static IPs, and/or
-// default route) via deviceSelector matching on MAC.
+// that configures every supplied additional NIC (DHCP or a static IP) via
+// deviceSelector matching on MAC.
 //
 // Why: Talos's default platform config (nocloud, metal, …) only DHCPs the
 // primary link. Additional NICs attached by the provider come up at the
@@ -309,9 +404,12 @@ type nicInterfaceConfig struct {
 //	      "interfaces": [
 //	        {
 //	          "deviceSelector": {"hardwareAddr": "02:..."},
-//	          "dhcp": true,
-//	          "addresses": ["10.20.0.5/24"],
-//	          "routes": [{"network": "0.0.0.0/0", "gateway": "10.20.0.1"}]
+//	          "dhcp": true
+//	        },
+//	        {
+//	          "deviceSelector": {"hardwareAddr": "02:..."},
+//	          "dhcp": false,
+//	          "addresses": ["10.20.0.50/24"]
 //	        },
 //	        ...
 //	      ]
@@ -349,12 +447,18 @@ func buildAdditionalNICInterfacesPatch(nics []nicInterfaceConfig) ([]byte, error
 			continue
 		}
 
-		interfaces = append(interfaces, map[string]any{
+		iface := map[string]any{
 			"deviceSelector": map[string]any{
 				"hardwareAddr": nic.mac,
 			},
 			"dhcp": nic.dhcp,
-		})
+		}
+
+		if nic.address != "" {
+			iface["addresses"] = []string{nic.address}
+		}
+
+		interfaces = append(interfaces, iface)
 	}
 
 	if len(interfaces) == 0 {
@@ -431,6 +535,29 @@ func buildLonghornOperationalPatch() ([]byte, error) {
 	}
 
 	return json.Marshal(patch)
+}
+
+// buildLonghornPatch returns the Longhorn patch in the config format of the
+// cluster. Talos 1.14 has no setting for extra kubelet mounts in its new format,
+// so there the bind mount is left out, and Longhorn has to be installed with
+// defaultDataPath=/var/mnt/longhorn.
+func buildLonghornPatch(format talosFormat) ([]byte, error) {
+	if !format.kubeletDocuments() {
+		return buildLonghornOperationalPatch()
+	}
+
+	return json.Marshal(map[string]any{
+		"machine": map[string]any{
+			"kernel": map[string]any{
+				"modules": []map[string]any{
+					{"name": "iscsi_tcp"},
+				},
+			},
+			"sysctls": map[string]any{
+				"vm.overcommit_memory": "1",
+			},
+		},
+	})
 }
 
 // hasLonghornDisk reports whether any additional disk is named "longhorn",

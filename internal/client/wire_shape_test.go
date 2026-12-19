@@ -87,7 +87,100 @@ func TestWireShape_PoolDatasetDelete(t *testing.T) {
 	assert.JSONEq(t, `"default/omni-vms/test"`, string(captured[0]))
 }
 
+// vm.update is a partial update: any other key here would change a VM that may
+// be running.
+func TestWireShape_VMUpdate_Description(t *testing.T) {
+	captured := captureParams(t, "vm.update", func(c *Client) {
+		require.NoError(t, c.SetVMDescription(context.Background(), 42, "done"))
+	})
+
+	require.Lenf(t, captured, 2, "vm.update expects positional [id, changes]")
+	assert.JSONEq(t, `42`, string(captured[0]))
+	assert.JSONEq(t, `{"description":"done"}`, string(captured[1]))
+}
+
+// The new vm.create fields have to stay out of the payload when they are not
+// used, so machine classes from earlier releases create the same VMs.
+func TestWireShape_VMCreate(t *testing.T) {
+	base := CreateVMRequest{Name: "vm", VCPUs: 2, Memory: 2048, Bootloader: "UEFI", CPUMode: "HOST-PASSTHROUGH"}
+
+	assert.JSONEq(t, `{
+		"name": "vm", "vcpus": 2, "memory": 2048, "bootloader": "UEFI", "autostart": false, "cpu_mode": "HOST-PASSTHROUGH"
+	}`, captureObject(t, "vm.create", func(c *Client) {
+		_, err := c.CreateVM(context.Background(), base)
+		require.NoError(t, err)
+	}))
+
+	full := base
+	full.Cores, full.Threads, full.CPUSet, full.NodeSet, full.PinVCPUs, full.TrustedPlatformModule = 2, 2, "0-7", "0", true, true
+
+	assert.JSONEq(t, `{
+		"name": "vm", "vcpus": 2, "memory": 2048, "bootloader": "UEFI", "autostart": false, "cpu_mode": "HOST-PASSTHROUGH",
+		"cores": 2, "threads": 2, "cpuset": "0-7", "nodeset": "0", "pin_vcpus": true, "trusted_platform_module": true
+	}`, captureObject(t, "vm.create", func(c *Client) {
+		_, err := c.CreateVM(context.Background(), full)
+		require.NoError(t, err)
+	}))
+}
+
+func TestWireShape_VMDeviceCreate(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+		add        func(*Client) (*Device, error)
+	}{
+		{
+			name: "disk", want: `{"vm": 42, "order": 1000, "attributes": {"dtype": "DISK", "type": "VIRTIO", "path": "/dev/zvol/tank/a"}}`,
+			add: func(c *Client) (*Device, error) {
+				return c.AddDiskWithConfig(context.Background(), 42, DiskConfig{ZvolPath: "tank/a", Order: RootDiskOrder})
+			},
+		},
+		{
+			name: "disk with I/O type", want: `{"vm": 42, "order": 1000, "attributes": {"dtype": "DISK", "type": "VIRTIO", "path": "/dev/zvol/tank/a", "iotype": "IO_URING"}}`,
+			add: func(c *Client) (*Device, error) {
+				return c.AddDiskWithConfig(context.Background(), 42, DiskConfig{ZvolPath: "tank/a", Order: RootDiskOrder, IOType: "IO_URING"})
+			},
+		},
+		{
+			name: "PCI", want: `{"vm": 42, "attributes": {"dtype": "PCI", "pptdev": "pci_0000_01_00_0"}}`,
+			add: func(c *Client) (*Device, error) {
+				return c.AddPCIDevice(context.Background(), 42, "pci_0000_01_00_0")
+			},
+		},
+		{
+			name: "USB", want: `{"vm": 42, "attributes": {"dtype": "USB", "usb": {"vendor_id": "0x10c4", "product_id": "0xea60"}}}`,
+			add: func(c *Client) (*Device, error) {
+				return c.AddUSBDevice(context.Background(), 42, "0x10c4", "0xea60")
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.JSONEq(t, tt.want, captureObject(t, "vm.device.create", func(c *Client) {
+				_, err := tt.add(c)
+				require.NoError(t, err)
+			}))
+		})
+	}
+}
+
 // --- helpers ---
+
+// captureObject is captureParams for the methods that get a single object. The
+// transport wraps it into the positional array.
+func captureObject(t *testing.T, expectedMethod string, fn func(*Client)) string {
+	t.Helper()
+
+	var captured string
+
+	fn(NewMockClient(func(method string, params json.RawMessage) (any, error) {
+		require.Equal(t, expectedMethod, method)
+
+		captured = string(params)
+
+		return map[string]any{}, nil
+	}))
+
+	return captured
+}
 
 // captureParams runs `fn` against a mock client that fails the test unless
 // exactly one RPC with the expected method name is issued, captures its

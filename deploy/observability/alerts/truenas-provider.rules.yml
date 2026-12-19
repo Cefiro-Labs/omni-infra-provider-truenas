@@ -30,7 +30,7 @@ groups:
         annotations:
           summary: "WebSocket reconnect storm ({{ printf \"%.2f\" $value }} reconnects/s over 5m)"
           description: "wsTransport is reconnecting > 0.5/s. Every reconnect widens the close-race window (reconnect() holds connMu.Lock across backoff + dial retries). If this is sustained, expect TrueNASWSCloseTimeouts to follow. Check TrueNAS middleware health and network path."
-          runbook_url: "https://github.com/BearBinary/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
+          runbook_url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
 
       # VM provisioning errors are increasing
       - alert: TrueNASProviderVMErrors
@@ -256,7 +256,7 @@ groups:
         annotations:
           summary: "WebSocket transport goroutine panicked ({{ $labels.site }})"
           description: "A wsTransport lifecycle goroutine (site={{ $labels.site }}) panicked and was caught by the recover wrapper. The process re-panicked — expect crash-loop until the underlying race is fixed. Grep provider logs for event=goroutine_panic (or 'ws transport goroutine panicked') + the site label for the panic value and stack. See docs/concurrency-patterns.md for the class."
-          runbook_url: "https://github.com/BearBinary/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
+          runbook_url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
 
       # Companion to TrueNASWSGoroutinePanicRecurrence: catches the case
       # where the goroutine panics so quickly the panic counter is never
@@ -279,7 +279,7 @@ groups:
         annotations:
           summary: "truenas-provider crash-looping (>= 2 restarts in 5m)"
           description: "The provider process restarted at least twice in the last 5 minutes. If truenas_ws_goroutine_panics_total is zero but the process is restarting, the panic is happening before the first metric export — check kubectl logs for panic stack traces. See docs/concurrency-patterns.md."
-          runbook_url: "https://github.com/BearBinary/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
+          runbook_url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
 
       # Transport close outcomes other than clean should be rare. Alert on
       # cumulative event count (>= 3 in 10m) rather than instantaneous rate,
@@ -294,7 +294,7 @@ groups:
         annotations:
           summary: "wsTransport.Close hit {{ $labels.outcome }} >= 3 times in 10 minutes"
           description: "wsTransport.Close hit the {{ $labels.outcome }} branch. If this exceeds the pod's terminationGracePeriodSeconds, the singleton lease is left dirty and requires stale-heartbeat takeover on next boot. Check the chart's podGracePeriodSeconds value and reconnect() backoff duration."
-          runbook_url: "https://github.com/BearBinary/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
+          runbook_url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
 
       # Shutdown-ordering canary. wsTransport.Call / UploadFile returning
       # ErrTransportClosed means a caller is still driving the transport
@@ -308,4 +308,4 @@ groups:
         annotations:
           summary: "WS calls rejected because transport is closed"
           description: "wsTransport.Call/UploadFile is returning ErrTransportClosed. Sustained rate indicates a shutdown-ordering bug — a caller is still issuing calls after Close() has been called. Grep logs (event=call_rejected) or query Loki: {job=\"truenas-provider\", event=\"call_rejected\"}. See docs/concurrency-patterns.md."
-          runbook_url: "https://github.com/BearBinary/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"
+          runbook_url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/concurrency-patterns.md#runtime-observability"

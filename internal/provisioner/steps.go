@@ -1,6 +1,7 @@
 package provisioner
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -16,7 +18,7 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/controller"
 	"github.com/google/uuid"
-	"github.com/siderolabs/omni/client/pkg/constants"
+	"github.com/siderolabs/omni/client/pkg/imagefactory"
 	"github.com/siderolabs/omni/client/pkg/infra/provision"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,6 +29,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/bearbinary/omni-infra-provider-truenas/api/specs"
+	"github.com/bearbinary/omni-infra-provider-truenas/internal/cidata"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/client"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/resources"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/resources/meta"
@@ -116,51 +119,76 @@ func (p *Provisioner) stepCreateSchematic(ctx context.Context, logger *zap.Logge
 		recordStepDuration(ctx, "createSchematic", stepStart)
 		span.End()
 	}()
+
+	// Validating here reports a bad MachineClass before anything is downloaded.
+	data, err := p.loadData(pctx)
+	if err != nil {
+		return err
+	}
+
+	media, err := ensureTalosISO(ctx, logger, pctx, data)
+	if err != nil {
+		return err
+	}
+
+	pctx.State.TypedSpec().Value.Schematic = media.SchematicID
+
+	logger.Debug("created schematic", zap.String("schematic_id", media.SchematicID))
+
+	return nil
+}
+
+// loadData reads the MachineClass config of a request, with the provider
+// defaults applied, and validates it.
+func (p *Provisioner) loadData(pctx provision.Context[*resources.Machine]) (Data, error) {
+	var data Data
+	if err := pctx.UnmarshalProviderData(&data); err != nil {
+		return Data{}, fmt.Errorf(errUnmarshalProviderData, err)
+	}
+
+	data.ApplyDefaults(p.config)
+
+	if err := data.Validate(); err != nil {
+		return Data{}, fmt.Errorf("invalid MachineClass config: %w", err)
+	}
+
+	return data, nil
+}
+
+// ensureTalosISO makes sure the schematic of a machine exists and returns the
+// ISO built from it. Omni knows which Image Factory to use and how to
+// authenticate to it; the URL may carry credentials and expire, so it is never
+// logged or stored. StorageKey is the stable identifier of the ISO.
+func ensureTalosISO(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], data Data) (imagefactory.InstallationMedia, error) {
 	// Connection params include SideroLink endpoint and join token with encoded request ID.
 	// We use WithoutConnectionParams() to skip the SDK's built-in embedding (which conflicts
 	// with WithEncodeRequestIDsIntoTokens), then pass them ourselves via WithExtraKernelArgs.
 	extraArgs := append([]string{"console=ttyS0"}, pctx.ConnectionParams.KernelArgs...)
 
 	// Merge default extensions with any extras from MachineClass config
-	var data Data
-	if unmarshalErr := pctx.UnmarshalProviderData(&data); unmarshalErr != nil {
-		return fmt.Errorf(errUnmarshalProviderData, unmarshalErr)
-	}
-
 	extensions := make([]string, 0, len(defaultExtensions)+len(data.Extensions))
 	extensions = append(extensions, defaultExtensions...)
 	extensions = append(extensions, data.Extensions...)
 
-	schematic, err := pctx.GenerateSchematicID(ctx, logger,
+	media, err := pctx.EnsureInstallationMedia(ctx, logger,
+		provision.MediaSpec{MediaSpec: imagefactory.MediaSpec{
+			Kind:         imagefactory.InstallationMediaKindISO,
+			Platform:     "nocloud",
+			Architecture: data.Architecture,
+		}},
 		provision.WithExtraKernelArgs(extraArgs...),
 		provision.WithExtraExtensions(extensions...),
 		provision.WithoutConnectionParams(),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to generate schematic: %w", err)
+		return imagefactory.InstallationMedia{}, fmt.Errorf("failed to generate schematic: %w", err)
 	}
 
-	state := pctx.State.TypedSpec().Value
-
-	// Detect Talos version upgrade
-	isUpgrade := state.ZvolPath != "" && state.TalosVersion != "" && state.TalosVersion != pctx.GetTalosVersion()
-	if isUpgrade {
-		logger.Info("Talos version upgrade detected",
-			zap.String("from", state.TalosVersion),
-			zap.String("to", pctx.GetTalosVersion()),
-		)
-
-		// Swap the CDROM to the new ISO (if still attached)
-		if state.VmId != 0 && state.CdromDeviceId != 0 {
-			p.swapCDROMForUpgrade(ctx, logger, state, pctx)
-		}
+	if media.URL == "" || media.StorageKey == "" {
+		return imagefactory.InstallationMedia{}, errors.New("failed to generate schematic: Omni returned no ISO for it")
 	}
 
-	state.Schematic = schematic
-
-	logger.Debug("created schematic", zap.String("schematic_id", schematic))
-
-	return nil
+	return media, nil
 }
 
 // stepUploadISO downloads the Talos ISO and uploads it to TrueNAS.
@@ -180,53 +208,53 @@ func (p *Provisioner) stepUploadISO(ctx context.Context, logger *zap.Logger, pct
 		recordStepDuration(ctx, "uploadISO", stepStart)
 		span.End()
 	}()
-	pctx.State.TypedSpec().Value.TalosVersion = pctx.GetTalosVersion()
-
-	var data Data
-	if unmarshalErr := pctx.UnmarshalProviderData(&data); unmarshalErr != nil {
-		return fmt.Errorf(errUnmarshalProviderData, unmarshalErr)
+	data, err := p.loadData(pctx)
+	if err != nil {
+		return err
 	}
-
-	data.ApplyDefaults(p.config)
 
 	// Validate pool before any operations
 	if poolErr := p.validatePool(ctx, data.Pool); poolErr != nil {
 		return poolErr
 	}
 
-	arch := data.Architecture
-
-	imageURL, err := url.Parse(constants.ImageFactoryBaseURL)
+	// Asked for again rather than kept from the previous step, because the URL
+	// can be short-lived.
+	media, err := ensureTalosISO(ctx, logger, pctx, data)
 	if err != nil {
-		return fmt.Errorf("failed to parse image factory URL: %w", err)
+		return err
 	}
 
-	imageURL = imageURL.JoinPath("image",
-		pctx.State.TypedSpec().Value.Schematic,
-		pctx.GetTalosVersion(),
-		fmt.Sprintf("nocloud-%s.iso", arch),
-	)
-
-	// SHA-256 hash of URL for deduplication
-	hash := sha256.Sum256([]byte(imageURL.String()))
-	imageID := hex.EncodeToString(hash[:])
-	isoFileName := imageID + ".iso"
-
-	pctx.State.TypedSpec().Value.ImageId = imageID
-	p.TrackImageID(imageID)
+	imageID := media.StorageKey
 
 	// ISOs are cached under <basePath>/talos-iso/, downloaded automatically from Image Factory
 	isoDataset := data.BasePath() + "/talos-iso"
-	isoPath := "/mnt/" + isoDataset + "/" + isoFileName
+	isoPath := "/mnt/" + isoDataset + "/" + imageID + ".iso"
+
+	p.TrackImageID(imageID)
 
 	ref := newISOCacheRef(isoDataset, isoPath, imageID)
 
 	// Use singleflight to prevent concurrent downloads of the same ISO
-	_, err, _ = p.isoGroup.Do(imageID, func() (any, error) {
-		return nil, p.downloadOrReuseISO(ctx, logger, ref, data, imageURL)
-	})
+	if _, err, _ = p.isoGroup.Do(isoPath, func() (any, error) {
+		return nil, p.downloadOrReuseISO(ctx, logger, ref, data, media)
+	}); err != nil {
+		return err
+	}
 
-	return err
+	state := pctx.State.TypedSpec().Value
+	previousImageID := state.ImageId
+
+	state.Schematic = media.SchematicID
+	state.ImageId = imageID
+	state.TalosVersion = pctx.GetTalosVersion()
+
+	// The new ISO has to exist before a VM can be pointed at it.
+	if state.VmId != 0 && state.CdromDeviceId != 0 && previousImageID != "" && previousImageID != imageID {
+		p.swapCDROMForUpgrade(ctx, logger, state, isoPath)
+	}
+
+	return nil
 }
 
 // downloadOrReuseISO is the body of the singleflight closure inside
@@ -237,7 +265,7 @@ func (p *Provisioner) stepUploadISO(ctx context.Context, logger *zap.Logger, pct
 // stepUploadISO so the function's cognitive complexity stays bounded — the
 // previous inline form was the single biggest contributor to step-level
 // complexity in the package.
-func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger, ref isoCacheRef, data Data, imageURL *url.URL) error {
+func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger, ref isoCacheRef, data Data, media imagefactory.InstallationMedia) error {
 	stat, err := p.client.StatFile(ctx, ref.path)
 	if err != nil {
 		return fmt.Errorf("failed to stat ISO %s: %w", ref.path, err)
@@ -273,12 +301,13 @@ func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger
 
 	isoStart := time.Now()
 	logger.Info("downloading Talos ISO",
-		zap.String("url", imageURL.String()),
+		zap.String("image_factory", media.ImageFactoryHost),
+		zap.String("schematic_id", media.SchematicID),
 		zap.String("dest", ref.path),
 		zap.Bool("tofu_pinned", expectedHash != ""),
 	)
 
-	downloadedHash, err := p.downloadAndUploadISO(ctx, ref.path, imageURL.String())
+	downloadedHash, err := p.downloadAndUploadISO(ctx, ref.path, media)
 	if err != nil {
 		return err
 	}
@@ -332,15 +361,19 @@ func (p *Provisioner) ensureISODatasets(ctx context.Context, data Data, isoDatas
 // downloadAndUploadISO fetches the ISO from Image Factory, streams it
 // straight to TrueNAS while computing SHA-256, and returns the hash. Caps
 // the byte stream defensively against an unbounded factory response.
-func (p *Provisioner) downloadAndUploadISO(ctx context.Context, isoPath, imageURL string) (string, error) {
-	isoReq, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil) //nolint:gosec
+func (p *Provisioner) downloadAndUploadISO(ctx context.Context, isoPath string, media imagefactory.InstallationMedia) (string, error) {
+	isoReq, err := http.NewRequestWithContext(ctx, http.MethodGet, media.URL, nil) //nolint:gosec
 	if err != nil {
-		return "", fmt.Errorf("failed to create ISO download request: %w", err)
+		return "", fmt.Errorf("failed to create ISO download request for %s: %w", media.ImageFactoryHost, withoutURL(err))
+	}
+
+	for name, values := range media.Headers {
+		isoReq.Header[name] = values
 	}
 
 	resp, err := isoHTTPClient.Do(isoReq)
 	if err != nil {
-		return "", fmt.Errorf("failed to download ISO: %w", err)
+		return "", fmt.Errorf("failed to download ISO from %s: %w", media.ImageFactoryHost, withoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -370,6 +403,17 @@ func (p *Provisioner) downloadAndUploadISO(ctx context.Context, isoPath, imageUR
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
+// withoutURL drops the URL that net/http puts into its errors: it can carry
+// credentials for the Image Factory.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+
+	return err
+}
+
 // handleISOHashMismatch writes the POISON marker (with retries inside
 // setIfPoisonable), logs the supply-chain alert, and returns a fatal error
 // with operator-actionable language.
@@ -380,7 +424,7 @@ func (p *Provisioner) handleISOHashMismatch(ctx context.Context, logger *zap.Log
 		telemetry.ISOHashMismatches.Add(ctx, 1, metric.WithAttributes(attribute.String("detection_path", "download")))
 	}
 
-	logger.Error("ISO hash mismatch — possible supply-chain compromise at factory.talos.dev",
+	logger.Error("ISO hash mismatch — possible supply-chain compromise at the Image Factory",
 		zap.String("image_id", ref.imageID),
 		zap.String("expected_sha256", expectedHash),
 		zap.String("got_sha256", downloadedHash),
@@ -421,12 +465,15 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 
 	// Check if VM already exists (by ID or name) — handles restarts and idempotency
 	if result := p.checkExistingVM(ctx, logger, state, vmName); result != nil {
-		return *result
-	}
+		if state.VmId != 0 {
+			pctx.SetMachineInfraID(strconv.Itoa(int(state.VmId)))
+		}
 
-	var data Data
-	if unmarshalErr := pctx.UnmarshalProviderData(&data); unmarshalErr != nil {
-		return fmt.Errorf(errUnmarshalProviderData, unmarshalErr)
+		if state.Uuid != "" {
+			pctx.SetMachineUUID(state.Uuid)
+		}
+
+		return *result
 	}
 
 	// Check for unrecognized fields in MachineClass config
@@ -440,11 +487,10 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 		}
 	}
 
-	data.ApplyDefaults(p.config)
-
-	// Validate all user-provided names before using them in paths or API calls
-	if validateErr := data.Validate(); validateErr != nil {
-		return fmt.Errorf("invalid MachineClass config: %w", validateErr)
+	// Validates all user-provided names before using them in paths or API calls
+	data, err := p.loadData(pctx)
+	if err != nil {
+		return err
 	}
 
 	// Pre-check: verify pools have enough free space for all zvols
@@ -499,6 +545,21 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 		return memErr
 	}
 
+	format, err := p.talosFormatFor(ctx, logger, pctx)
+	if err != nil {
+		return err
+	}
+
+	if data.hasPassthrough() {
+		p.passthroughMu.Lock()
+		defer p.passthroughMu.Unlock()
+	}
+
+	hostDevices, err := p.selectPassthrough(ctx, data)
+	if err != nil {
+		return err
+	}
+
 	// Create zvol for the VM disk
 	requestID := pctx.GetRequestID()
 	basePath := data.BasePath()
@@ -534,16 +595,25 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 	// adoption path in handleExistingVM) can refuse to touch VMs this provider
 	// didn't create — preventing accidental deletion of look-alike VMs created
 	// by another operator or a second provider instance.
+	//
+	// The description says "setup incomplete" until every device is attached,
+	// see vmSetupIncomplete.
 	vm, err := p.client.CreateVM(ctx, client.CreateVMRequest{
-		Name:        vmName,
-		Description: omniVMDescription(requestID),
-		UUID:        machineUUID,
-		VCPUs:       data.CPUs,
-		Memory:      data.Memory,
-		MinMemory:   data.MinMemory,
-		CPUMode:     "HOST-PASSTHROUGH",
-		Bootloader:  data.BootMethod,
-		Autostart:   true,
+		Name:                  vmName,
+		Description:           omniVMDescription(requestID) + vmSetupIncomplete,
+		UUID:                  machineUUID,
+		VCPUs:                 data.sockets(),
+		Cores:                 data.Cores,
+		Threads:               data.Threads,
+		CPUSet:                data.CPUSet,
+		NodeSet:               data.NodeSet,
+		PinVCPUs:              data.PinVCPUs,
+		Memory:                data.Memory,
+		MinMemory:             data.MinMemory,
+		CPUMode:               "HOST-PASSTHROUGH",
+		Bootloader:            data.BootMethod,
+		Autostart:             true,
+		TrustedPlatformModule: data.TPM,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create VM: %w", err)
@@ -559,6 +629,67 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 
 	logger.Info("created VM", zap.String("name", vmName), zap.Int("id", vm.ID))
 	p.TrackVMName(vmName)
+
+	if setupErr := p.setUpVM(ctx, logger, pctx, vm.ID, data, format, hostDevices); setupErr != nil {
+		// Omni does not store the state of a failed step, so the next attempt
+		// starts over with a new VM. If this delete fails too, that attempt
+		// finds the "setup incomplete" marker and deletes the VM then.
+		if deleteErr := p.deleteIncompleteVM(context.WithoutCancel(ctx), logger, state, vm.ID); deleteErr != nil {
+			logger.Warn("failed to delete the incomplete VM — the next attempt will", zap.Int("vm_id", vm.ID), zap.Error(deleteErr))
+		}
+
+		return setupErr
+	}
+
+	// Start the VM
+	if err := p.client.StartVM(ctx, vm.ID); err != nil {
+		return p.translateStartError(logger, vm.ID, vmName, data.Memory, err)
+	}
+
+	p.clearOOMAttempts(vmName)
+
+	memoryMode := "hard"
+	if data.MinMemory > 0 {
+		memoryMode = "balloon"
+	}
+
+	logger.Info("VM started, waiting for RUNNING state",
+		zap.String("name", vmName),
+		zap.Int("id", vm.ID),
+		zap.Int("memory_mib", data.Memory),
+		zap.Int("min_memory_mib", data.MinMemory),
+		zap.String("memory_mode", memoryMode),
+	)
+
+	return provision.NewRetryInterval(15 * time.Second)
+}
+
+// deleteIncompleteVM removes a VM whose setup never finished and forgets it, so
+// it gets created again. The VM has never run, and its zvols are kept.
+func (p *Provisioner) deleteIncompleteVM(ctx context.Context, logger *zap.Logger, state *specs.MachineSpec, vmID int) error {
+	logger.Info("deleting VM with incomplete setup", zap.Int("vm_id", vmID))
+
+	if err := p.client.DeleteVM(ctx, vmID); err != nil && !isNotFound(err) {
+		return fmt.Errorf("failed to delete VM %d with incomplete setup: %w", vmID, err)
+	}
+
+	state.VmId = 0
+	state.CdromDeviceId = 0
+
+	return nil
+}
+
+// setUpVM attaches every device of a new VM and creates its config patches.
+func (p *Provisioner) setUpVM(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], vmID int, data Data, format talosFormat, hostDevices passthroughSelection) error {
+	state := pctx.State.TypedSpec().Value
+	requestID := pctx.GetRequestID()
+	vmName := meta.BuildVMName(meta.ProviderID, requestID)
+	basePath := data.BasePath()
+
+	allocations, err := readIPAllocations(pctx.State)
+	if err != nil {
+		return err
+	}
 
 	// Attach CDROM with Talos ISO (cached under <basePath>/talos-iso/)
 	isoPath := "/mnt/" + basePath + "/talos-iso/" + state.ImageId + ".iso"
@@ -576,7 +707,7 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 		return reverifyErr
 	}
 
-	cdrom, err := p.client.AddCDROM(ctx, vm.ID, isoPath)
+	cdrom, err := p.client.AddCDROM(ctx, vmID, isoPath)
 	if err != nil {
 		return fmt.Errorf("failed to attach CDROM: %w", err)
 	}
@@ -584,12 +715,16 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 	state.CdromDeviceId = int32(cdrom.ID)
 
 	// Attach root disk
-	if _, diskErr := p.client.AddDisk(ctx, vm.ID, zvolPath); diskErr != nil {
+	if _, diskErr := p.client.AddDiskWithConfig(ctx, vmID, client.DiskConfig{
+		ZvolPath: state.ZvolPath,
+		Order:    client.RootDiskOrder,
+		IOType:   data.DiskIOType,
+	}); diskErr != nil {
 		return fmt.Errorf("failed to attach root disk: %w", diskErr)
 	}
 
 	state.AdditionalZvolPaths = nil // Reset to avoid duplicates on retry
-	if attachErr := p.attachAdditionalDisks(ctx, logger, vm.ID, requestID, data, state); attachErr != nil {
+	if attachErr := p.attachAdditionalDisks(ctx, logger, vmID, requestID, data, state); attachErr != nil {
 		return attachErr
 	}
 
@@ -629,7 +764,7 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 		// is `helm install longhorn`. See buildLonghornOperationalPatch for
 		// the three silent failure modes this prevents.
 		if hasLonghornDisk(data.AdditionalDisks) {
-			longhornPatch, longhornErr := buildLonghornOperationalPatch()
+			longhornPatch, longhornErr := buildLonghornPatch(format)
 			if longhornErr != nil {
 				return fmt.Errorf("failed to build Longhorn operational patch: %w", longhornErr)
 			}
@@ -641,47 +776,117 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 			logger.Info("applied Longhorn operational patch",
 				zap.String("vm_name", vmName),
 			)
+
+			if format.kubeletDocuments() {
+				logger.Info("this cluster uses the Talos 1.14+ config format, which has no kubelet mounts — install Longhorn with defaultSettings.defaultDataPath=/var/mnt/longhorn",
+					zap.String("vm_name", vmName),
+				)
+			}
 		}
 	}
 
-	if nicErr := p.attachPrimaryNIC(ctx, logger, vm.ID, vmName, requestID, data); nicErr != nil {
-		return nicErr
-	}
-
-	mtuPatches, attachedMACs, err := p.attachAdditionalNICs(ctx, logger, vm.ID, vmName, requestID, data)
+	primaryMAC, err := p.attachPrimaryNIC(ctx, logger, vmID, vmName, requestID, data)
 	if err != nil {
 		return err
 	}
 
-	if err := p.applyNICConfigPatches(ctx, logger, pctx, vmName, requestID, data, attachedMACs, mtuPatches); err != nil {
+	if seedErr := p.attachNetworkSeed(ctx, logger, vmID, requestID, primaryMAC, data, allocations, state); seedErr != nil {
+		return seedErr
+	}
+
+	mtuPatches, attachedMACs, err := p.attachAdditionalNICs(ctx, logger, vmID, vmName, requestID, data)
+	if err != nil {
 		return err
 	}
 
-	if err := p.applyAdvertisedSubnetsConfigPatch(ctx, logger, pctx, vmName, requestID, data); err != nil {
+	if err := p.applyNICConfigPatches(ctx, logger, pctx, vmName, requestID, data, attachedMACs, mtuPatches, allocations); err != nil {
 		return err
 	}
 
-	// Start the VM
-	if err := p.client.StartVM(ctx, vm.ID); err != nil {
-		return p.translateStartError(logger, vm.ID, vmName, data.Memory, err)
+	if err := p.applyAdvertisedSubnetsConfigPatch(ctx, logger, pctx, vmName, requestID, data, format); err != nil {
+		return err
 	}
 
-	p.clearOOMAttempts(vmName)
-
-	memoryMode := "hard"
-	if data.MinMemory > 0 {
-		memoryMode = "balloon"
+	if err := p.attachPassthrough(ctx, logger, vmID, hostDevices); err != nil {
+		return err
 	}
 
-	logger.Info("VM started, waiting for RUNNING state",
-		zap.String("name", vmName),
-		zap.Int("id", vm.ID),
-		zap.Int("memory_mib", data.Memory),
-		zap.Int("min_memory_mib", data.MinMemory),
-		zap.String("memory_mode", memoryMode),
+	// Everything is in place: from here on the VM can be adopted and started.
+	if err := p.client.SetVMDescription(ctx, vmID, omniVMDescription(requestID)); err != nil {
+		return fmt.Errorf("failed to finish the setup of VM %d: %w", vmID, err)
+	}
+
+	return nil
+}
+
+// attachNetworkSeed gives a VM with a static primary address the volume Talos
+// reads that address from. The machine config cannot carry it, because the node
+// has to reach Omni before it gets one.
+func (p *Provisioner) attachNetworkSeed(ctx context.Context, logger *zap.Logger, vmID int, requestID, mac string, data Data, allocations map[string]ipAllocation, state *specs.MachineSpec) error {
+	if data.IPPool == "" {
+		return nil
+	}
+
+	address, err := allocatedAddress(allocations, 0)
+	if err != nil {
+		return err
+	}
+
+	if !address.IsValid() {
+		return errors.New("no address was reserved for the primary NIC")
+	}
+
+	if mac == "" {
+		return errors.New("TrueNAS returned no MAC address for the primary NIC, which its static address is bound to")
+	}
+
+	// Both are checked by Data.Validate.
+	gateway, _ := netip.ParseAddr(data.Gateway)
+	nameservers := make([]netip.Addr, 0, len(data.Nameservers))
+
+	for _, value := range data.Nameservers {
+		if ns, parseErr := netip.ParseAddr(value); parseErr == nil {
+			nameservers = append(nameservers, ns)
+		}
+	}
+
+	image, err := cidata.Build(requestID, []cidata.Interface{{
+		MAC:         mac,
+		Address:     address,
+		Gateway:     gateway,
+		Nameservers: nameservers,
+	}})
+	if err != nil {
+		return fmt.Errorf("failed to build the network settings volume: %w", err)
+	}
+
+	// A dataset of its own, because TrueNAS can delete datasets but not files.
+	dataset := data.BasePath() + "/omni-vms/" + requestID + client.SeedDatasetSuffix
+
+	if err = p.client.EnsureManagedDataset(ctx, dataset, requestID); err != nil {
+		return fmt.Errorf("failed to create the dataset for the network settings: %w", err)
+	}
+
+	// Deprovision deletes the datasets listed here.
+	state.AdditionalZvolPaths = append(state.AdditionalZvolPaths, dataset)
+
+	path := "/mnt/" + dataset + "/cidata.iso"
+
+	if err = p.client.UploadFile(ctx, path, bytes.NewReader(image), int64(len(image))); err != nil {
+		return fmt.Errorf("failed to upload the network settings: %w", err)
+	}
+
+	if _, err = p.client.AddCDROMWithOrder(ctx, vmID, path, client.SeedCDROMOrder); err != nil {
+		return fmt.Errorf("failed to attach the network settings: %w", err)
+	}
+
+	logger.Info("attached static network settings",
+		zap.Int("vm_id", vmID),
+		zap.String("address", address.String()),
+		zap.String("gateway", gateway.String()),
 	)
 
-	return provision.NewRetryInterval(15 * time.Second)
+	return nil
 }
 
 // attachAdditionalDisks ensures parent datasets exist on the target pool for
@@ -717,7 +922,11 @@ func (p *Provisioner) attachAdditionalDisks(ctx context.Context, logger *zap.Log
 		if err := p.ensureZvol(ctx, logger, additionalZvolPath, disk.Size, disk.Encrypted, client.OmniManagedProperties(requestID)); err != nil {
 			return fmt.Errorf("additional disk %d: %w", i, err)
 		}
-		if _, err := p.client.AddDiskWithOrder(ctx, vmID, additionalZvolPath, 1001+i); err != nil {
+		if _, err := p.client.AddDiskWithConfig(ctx, vmID, client.DiskConfig{
+			ZvolPath: additionalZvolPath,
+			Order:    client.RootDiskOrder + 1 + i,
+			IOType:   disk.IOType,
+		}); err != nil {
 			return fmt.Errorf("failed to attach additional disk %d: %w", i, err)
 		}
 
@@ -736,8 +945,8 @@ func (p *Provisioner) attachAdditionalDisks(ctx context.Context, logger *zap.Log
 
 // attachPrimaryNIC computes the deterministic primary MAC (with on-segment
 // collision detection and fallback), attaches the NIC to the VM, and emits
-// the DHCP-reservation log line for operators.
-func (p *Provisioner) attachPrimaryNIC(ctx context.Context, logger *zap.Logger, vmID int, vmName, requestID string, data Data) error {
+// the DHCP-reservation log line for operators. Returns the MAC TrueNAS reports.
+func (p *Provisioner) attachPrimaryNIC(ctx context.Context, logger *zap.Logger, vmID int, vmName, requestID string, data Data) (string, error) {
 	primaryMAC := DeterministicMAC(requestID, 0)
 
 	segmentMACs, macErr := p.client.NICMACsOnSegment(ctx, data.NetworkInterface)
@@ -764,10 +973,11 @@ func (p *Provisioner) attachPrimaryNIC(ctx context.Context, logger *zap.Logger, 
 		MAC:              primaryMAC,
 	}, 2001)
 	if err != nil {
-		return fmt.Errorf("failed to attach primary NIC: %w", err)
+		return "", fmt.Errorf("failed to attach primary NIC: %w", err)
 	}
 
-	if mac, ok := nicDev.Attributes["mac"].(string); ok && mac != "" {
+	mac, _ := nicDev.Attributes["mac"].(string)
+	if mac != "" {
 		logger.Info("VM NIC MAC address (deterministic) — stable across reprovision for DHCP reservations",
 			zap.String("mac", mac),
 			zap.String("vm_name", vmName),
@@ -775,7 +985,7 @@ func (p *Provisioner) attachPrimaryNIC(ctx context.Context, logger *zap.Logger, 
 			zap.String("role", "primary"),
 		)
 	}
-	return nil
+	return mac, nil
 }
 
 // attachAdditionalNICs handles the per-additional-NIC attach loop: MAC
@@ -857,7 +1067,7 @@ func (p *Provisioner) attachAdditionalNICs(ctx context.Context, logger *zap.Logg
 
 // applyNICConfigPatches emits both MTU and per-NIC interface config patches
 // derived from the attached MACs.
-func (p *Provisioner) applyNICConfigPatches(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], vmName, requestID string, data Data, attachedMACs []string, mtuPatches []nicMTUConfig) error {
+func (p *Provisioner) applyNICConfigPatches(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], vmName, requestID string, data Data, attachedMACs []string, mtuPatches []nicMTUConfig, allocations map[string]ipAllocation) error {
 	if len(mtuPatches) > 0 {
 		patchData, patchErr := buildMTUPatch(mtuPatches)
 		if patchErr != nil {
@@ -877,6 +1087,10 @@ func (p *Provisioner) applyNICConfigPatches(ctx context.Context, logger *zap.Log
 		return nil
 	}
 
+	if err := addStaticAddresses(nicInterfaces, allocations); err != nil {
+		return err
+	}
+
 	patchData, patchErr := buildAdditionalNICInterfacesPatch(nicInterfaces)
 	if patchErr != nil {
 		return fmt.Errorf("failed to build additional-NIC interfaces config patch: %w", patchErr)
@@ -890,6 +1104,7 @@ func (p *Provisioner) applyNICConfigPatches(ctx context.Context, logger *zap.Log
 	logger.Info("applied additional-NIC interfaces config patch",
 		zap.Int("nic_count", len(nicInterfaces)),
 		zap.Int("dhcp_nics", nicAggregate.DHCPNICs),
+		zap.Int("static_nics", nicAggregate.StaticNICs),
 		zap.Int("noconfig_nics", nicAggregate.NoConfigNICs),
 		zap.String("vm_name", vmName),
 	)
@@ -901,13 +1116,10 @@ func (p *Provisioner) applyNICConfigPatches(ctx context.Context, logger *zap.Log
 // When advertised_subnets is unset but additional NICs are present, the
 // primary NIC's subnet is auto-detected so kubelet (and etcd on CPs) pin
 // to the right address even on multi-NIC hosts.
-func (p *Provisioner) applyAdvertisedSubnetsConfigPatch(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], vmName, requestID string, data Data) error {
+func (p *Provisioner) applyAdvertisedSubnetsConfigPatch(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], vmName, requestID string, data Data, format talosFormat) error {
 	isCP := isControlPlaneRequest(pctx)
 	buildRoleAware := func(subnets string) ([]byte, error) {
-		if isCP {
-			return buildAdvertisedSubnetsPatch(subnets)
-		}
-		return buildKubeletSubnetsPatch(subnets)
+		return buildSubnetsPatch(format, subnets, isCP)
 	}
 
 	if data.AdvertisedSubnets != "" {
@@ -1513,18 +1725,7 @@ func (p *Provisioner) ensureEncryptedZvol(ctx context.Context, logger *zap.Logge
 
 // swapCDROMForUpgrade updates the CDROM device to point to the new ISO.
 // This ensures that if the VM reboots from CDROM (before CDROM removal), it gets the correct Talos version.
-func (p *Provisioner) swapCDROMForUpgrade(ctx context.Context, logger *zap.Logger, state *specs.MachineSpec, pctx provision.Context[*resources.Machine]) {
-	var data Data
-	if err := pctx.UnmarshalProviderData(&data); err != nil {
-		logger.Warn("could not unmarshal provider data for CDROM swap", zap.Error(err))
-
-		return
-	}
-
-	data.ApplyDefaults(p.config)
-
-	isoPath := "/mnt/" + data.BasePath() + "/talos-iso/" + state.ImageId + ".iso"
-
+func (p *Provisioner) swapCDROMForUpgrade(ctx context.Context, logger *zap.Logger, state *specs.MachineSpec, isoPath string) {
 	logger.Info("swapping CDROM to new ISO for upgrade",
 		zap.Int32("vm_id", state.VmId),
 		zap.String("iso_path", isoPath),
@@ -1615,7 +1816,7 @@ func (p *Provisioner) checkExistingVM(ctx context.Context, logger *zap.Logger, s
 		}
 
 		if err == nil {
-			return p.handleExistingVM(ctx, logger, vm, vmName)
+			return p.adoptVM(ctx, logger, state, vm, vmName)
 		}
 
 		// VM was deleted externally — reset state to trigger re-creation
@@ -1635,11 +1836,32 @@ func (p *Provisioner) checkExistingVM(ctx context.Context, logger *zap.Logger, s
 	}
 
 	if existingVM != nil {
-		state.VmId = int32(existingVM.ID)
-		return p.handleExistingVM(ctx, logger, existingVM, vmName)
+		return p.adoptVM(ctx, logger, state, existingVM, vmName)
 	}
 
 	return nil // No existing VM — proceed with creation
+}
+
+// adoptVM continues with a VM from an earlier attempt. One whose setup never
+// finished is deleted instead, and nil returned to create it again.
+func (p *Provisioner) adoptVM(ctx context.Context, logger *zap.Logger, state *specs.MachineSpec, vm *client.VM, vmName string) *error {
+	if isIncompleteVM(vm) {
+		if err := p.deleteIncompleteVM(ctx, logger, state, vm.ID); err != nil {
+			return &err
+		}
+
+		return nil
+	}
+
+	state.VmId = int32(vm.ID)
+
+	// Omni identifies the machine by this UUID. It is missing from the state
+	// when the attempt that created the VM failed.
+	if vm.UUID != "" {
+		state.Uuid = vm.UUID
+	}
+
+	return p.handleExistingVM(ctx, logger, vm, vmName)
 }
 
 func (p *Provisioner) handleExistingVM(ctx context.Context, logger *zap.Logger, vm *client.VM, vmName string) *error {

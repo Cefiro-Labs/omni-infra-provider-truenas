@@ -24,7 +24,7 @@ windows = false
 # go.mod's toolchain directive, not here.
 [provisioner]
 # Build & language core
-go = "latest"                # Go 1.26+ required (see go.mod toolchain)
+go = "latest"                # Go 1.27+ required (see go.mod toolchain)
 git = "latest"
 make = "latest"
 docker = "latest"

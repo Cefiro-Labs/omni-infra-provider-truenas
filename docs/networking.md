@@ -85,13 +85,10 @@ Adjust proportionally. The key constraint is: DHCP range + MetalLB range + VIPs 
 
 ## DHCP Reservations (Stable VM IPs)
 
-VMs use DHCP by default. For stable IPs, create **DHCP reservations** on your router — the router assigns a fixed IP based on the VM's MAC address. The VM itself still uses DHCP; it doesn't need static network config.
+VMs use DHCP by default. For stable IPs you have two options:
 
-This is preferred over static IP configuration because:
-- The router is the single source of truth for IP assignments
-- No Talos machine config patches needed
-- Works with any DHCP server
-- Easy to change IPs without reprovisioning VMs
+- **[Static addresses from a pool](static-ips.md)** — the provider gives each machine an address from a range you set in the MachineClass. No router changes per machine.
+- **DHCP reservations**, described here — the router assigns a fixed IP based on the VM's MAC address, and stays the single source of truth. Works with any DHCP server, and you can change an IP without reprovisioning the VM.
 
 ### Finding the MAC Address
 

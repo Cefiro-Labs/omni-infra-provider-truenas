@@ -7,18 +7,20 @@ description: |
   `bearbinary.com/autoscale-*` annotations. See docs/autoscaler.md for the
   full operator guide, experimental-status caveats, and how to disable.
 type: application
-version: 0.1.0
+version: 0.2.0
 # appVersion tracks the omni-infra-provider-truenas image tag this chart
 # deploys. Bump together with the provider release when shipping new
 # autoscaler behavior; the chart itself is a thin wrapper so its own
 # version only bumps on template changes.
-appVersion: "0.15.5"
-home: https://github.com/bearbinary/omni-infra-provider-truenas
+appVersion: "0.17.0"
+home: https://github.com/Cefiro-Labs/omni-infra-provider-truenas
 sources:
+  - https://github.com/Cefiro-Labs/omni-infra-provider-truenas
+  # Forked from
   - https://github.com/bearbinary/omni-infra-provider-truenas
 maintainers:
-  - name: Bear Binary
-    url: https://github.com/bearbinary
+  - name: Cefiro Labs
+    url: https://github.com/Cefiro-Labs
 keywords:
   - truenas
   - omni

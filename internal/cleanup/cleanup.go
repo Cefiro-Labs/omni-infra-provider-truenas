@@ -5,6 +5,7 @@ package cleanup
 
 import (
 	"context"
+	"path"
 	"strings"
 	"time"
 
@@ -139,7 +140,16 @@ func (cl *Cleaner) runOnce(ctx context.Context) {
 	}
 
 	cl.cleanupOrphanVMs(ctx, managedZvols, live)
-	cl.cleanupOrphanZvols(ctx, managedZvols, live)
+
+	// The datasets with static network settings go the same way as zvols. They
+	// are not passed to cleanupOrphanVMs: a VM whose disk is gone is an orphan
+	// even if its network settings are still there.
+	seeds, err := cl.client.ListManagedSeeds(ctx)
+	if err != nil {
+		cl.logger.Warn("failed to list network settings datasets — leaving them for the next cycle", zap.Error(err))
+	}
+
+	cl.cleanupOrphanZvols(ctx, append(managedZvols, seeds...), live)
 
 	cl.logger.Debug("cleanup cycle complete", zap.Duration("elapsed", time.Since(start)))
 }
@@ -187,6 +197,24 @@ func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 		return
 	}
 
+	// The provider only knows the images it used since it started. After a
+	// restart that is none, while running VMs still have their ISO attached:
+	// without the file they do not start again.
+	attached, err := cl.attachedISOs(ctx)
+	if err != nil {
+		cl.logger.Warn("failed to check which ISOs are attached to VMs — skipping ISO cleanup", zap.Error(err))
+
+		return
+	}
+
+	for _, f := range files {
+		if attached[f.Name] {
+			cl.logger.Debug("skipping ISO cleanup — an ISO is attached to a VM", zap.String("iso", f.Name))
+
+			return
+		}
+	}
+
 	cl.logger.Debug("found stale ISOs",
 		zap.Int("stale", staleISOs),
 		zap.Int("total", totalISOs),
@@ -218,6 +246,29 @@ func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 	} else if telemetry.CleanupISOsRemoved != nil {
 		telemetry.CleanupISOsRemoved.Add(ctx, int64(staleISOs))
 	}
+}
+
+// attachedISOs returns the file names of the images in the CD-ROM drives of all
+// VMs on the host.
+func (cl *Cleaner) attachedISOs(ctx context.Context) (map[string]bool, error) {
+	devices, err := cl.client.ListAllDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	names := make(map[string]bool)
+
+	for _, device := range devices {
+		if dtype, _ := device.Attributes["dtype"].(string); dtype != "CDROM" {
+			continue
+		}
+
+		if file, _ := device.Attributes["path"].(string); file != "" {
+			names[path.Base(file)] = true
+		}
+	}
+
+	return names, nil
 }
 
 // cleanupOrphanVMs finds and removes VMs that no longer have a legitimate

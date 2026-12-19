@@ -12,7 +12,6 @@ import (
 	cosiresource "github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
-	"github.com/cosi-project/runtime/pkg/state/impl/namespaced"
 	"github.com/siderolabs/omni/client/pkg/omni/resources/infra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,7 +45,7 @@ func (c *fakeClock) advance(d time.Duration) {
 }
 
 func newTestState() state.State {
-	return state.WrapCore(namespaced.NewState(inmem.Build))
+	return state.WrapCore(inmem.NewState())
 }
 
 func newLease(t *testing.T, st state.State, instanceID string, clock singleton.Clock) *singleton.Lease {

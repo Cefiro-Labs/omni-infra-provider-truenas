@@ -47,9 +47,25 @@ func (c *Client) AddDevice(ctx context.Context, req AddDeviceRequest) (*Device, 
 // not trip on subsequent boots. The CDROM is deliberately left attached because
 // detaching it requires stopping the VM mid-install.
 func (c *Client) AddCDROM(ctx context.Context, vmID int, isoPath string) (*Device, error) {
+	return c.AddCDROMWithOrder(ctx, vmID, isoPath, TalosCDROMOrder)
+}
+
+// TalosCDROMOrder is the boot order of the CDROM carrying the Talos ISO.
+const TalosCDROMOrder = 1500
+
+// RootDiskOrder is the boot order of the root disk. Additional disks follow it.
+const RootDiskOrder = 1000
+
+// SeedCDROMOrder is the boot order of the CDROM carrying the network settings
+// of a VM with static addresses. It is not bootable; it sits after the Talos
+// CDROM so FindCDROM can tell them apart.
+const SeedCDROMOrder = 1600
+
+// AddCDROMWithOrder attaches a CDROM device with a specific boot order.
+func (c *Client) AddCDROMWithOrder(ctx context.Context, vmID int, isoPath string, order int) (*Device, error) {
 	return c.AddDevice(ctx, AddDeviceRequest{
 		VM:    vmID,
-		Order: 1500,
+		Order: order,
 		Attributes: map[string]any{
 			"dtype": "CDROM",
 			"path":  isoPath,
@@ -162,16 +178,27 @@ func (c *Client) ListDevices(ctx context.Context, vmID int) ([]Device, error) {
 	return devices, nil
 }
 
+// ListAllDevices returns the devices of every VM on the host.
+// JSON-RPC method: vm.device.query (unfiltered)
+func (c *Client) ListAllDevices(ctx context.Context) ([]Device, error) {
+	var devices []Device
+
+	if err := c.call(ctx, "vm.device.query", nil, &devices); err != nil {
+		return nil, fmt.Errorf("vm.device.query failed: %w", err)
+	}
+
+	return devices, nil
+}
+
 // NICMACsOnSegment returns the set of MAC addresses in use by NIC devices
 // attached to the given network interface (bridge, VLAN, or physical interface).
 // MAC collisions only matter within the same L2 segment, so querying by
 // nic_attach scopes the check correctly and avoids pulling every device on the host.
 // JSON-RPC method: vm.device.query (unfiltered, client-side filtered)
 func (c *Client) NICMACsOnSegment(ctx context.Context, nicAttach string) (map[string]int, error) {
-	var devices []Device
-
-	if err := c.call(ctx, "vm.device.query", nil, &devices); err != nil {
-		return nil, fmt.Errorf("vm.device.query failed: %w", err)
+	devices, err := c.ListAllDevices(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	macs := make(map[string]int)
@@ -196,7 +223,9 @@ func (c *Client) NICMACsOnSegment(ctx context.Context, nicAttach string) (map[st
 	return macs, nil
 }
 
-// FindCDROM finds the CDROM device on a VM, if any.
+// FindCDROM finds the CDROM device with the Talos ISO on a VM, if any. The
+// CDROM with the network settings (SeedCDROMOrder) is never returned: swapping
+// the Talos ISO into it would leave the VM without its static address.
 func (c *Client) FindCDROM(ctx context.Context, vmID int) (*Device, error) {
 	devices, err := c.ListDevices(ctx, vmID)
 	if err != nil {
@@ -204,7 +233,7 @@ func (c *Client) FindCDROM(ctx context.Context, vmID int) (*Device, error) {
 	}
 
 	for i, d := range devices {
-		if dtype, _ := d.Attributes["dtype"].(string); dtype == "CDROM" {
+		if dtype, _ := d.Attributes["dtype"].(string); dtype == "CDROM" && d.Order != SeedCDROMOrder {
 			return &devices[i], nil
 		}
 	}
@@ -253,13 +282,33 @@ func (c *Client) AddDisk(ctx context.Context, vmID int, zvolPath string) (*Devic
 
 // AddDiskWithOrder attaches a DISK device to a VM with a specific boot order.
 func (c *Client) AddDiskWithOrder(ctx context.Context, vmID int, zvolPath string, order int) (*Device, error) {
+	return c.AddDiskWithConfig(ctx, vmID, DiskConfig{ZvolPath: zvolPath, Order: order})
+}
+
+// DiskConfig describes a zvol to attach to a VM as a disk.
+type DiskConfig struct {
+	ZvolPath string
+	Order    int
+	// IOType is the QEMU I/O backend: NATIVE, THREADS or IO_URING. Empty keeps
+	// the TrueNAS default (THREADS).
+	IOType string
+}
+
+// AddDiskWithConfig attaches a DISK device to a VM with full configuration options.
+func (c *Client) AddDiskWithConfig(ctx context.Context, vmID int, cfg DiskConfig) (*Device, error) {
+	attrs := map[string]any{
+		"dtype": "DISK",
+		"type":  "VIRTIO",
+		"path":  "/dev/zvol/" + cfg.ZvolPath,
+	}
+
+	if cfg.IOType != "" {
+		attrs["iotype"] = cfg.IOType
+	}
+
 	return c.AddDevice(ctx, AddDeviceRequest{
-		VM:    vmID,
-		Order: order,
-		Attributes: map[string]any{
-			"dtype": "DISK",
-			"type":  "VIRTIO",
-			"path":  "/dev/zvol/" + zvolPath,
-		},
+		VM:         vmID,
+		Order:      cfg.Order,
+		Attributes: attrs,
 	})
 }

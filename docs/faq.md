@@ -53,7 +53,7 @@ VM disks are created as ZFS zvols on your specified pool. ISOs are cached on the
 
 ### How much disk space do the VMs use?
 
-Talos ISO: ~100 MB (cached once). Control plane: ~10 GB each. Worker: 40-100 GB each. All ZFS-compressed — actual usage is often less.
+Talos ISO: ~100 MB (cached once). Control plane: from 20 GB each. Worker: 40-100 GB each. All ZFS-compressed — actual usage is often less.
 
 ### Will this affect my NAS performance?
 
@@ -76,6 +76,10 @@ is to rely on Kubernetes / systemd to restart the single pod if it crashes —
 the lease TTL (default 45s) ensures a replacement instance can take over
 even if the previous one was killed ungracefully.
 
+With `PROVIDER_SINGLETON_STANDBY=true` a second instance waits for the first
+one to stop instead of exiting, which makes the switch faster. Still only one of
+them works at a time.
+
 If you genuinely need multiple active instances (e.g., one per TrueNAS host),
 give each one a **distinct** `PROVIDER_ID` and register them separately in
 Omni. Omni handles scheduling across provider IDs natively.
@@ -84,4 +88,4 @@ See [Architecture › Singleton Enforcement](architecture.md#singleton-enforceme
 
 ### How do I set up networking for VMs?
 
-Create a network bridge (e.g., `br0`) in TrueNAS for VM traffic. VMs attach to bridges, VLANs, or physical NICs. For production, configure DHCP reservations, MetalLB for LoadBalancer services, and optionally a VIP for the Kubernetes API. See the [Networking guide](networking.md) for router-specific instructions (UniFi, pfSense, OPNsense, Mikrotik).
+Create a network bridge (e.g., `br0`) in TrueNAS for VM traffic. VMs attach to bridges, VLANs, or physical NICs. For production, configure [static addresses](static-ips.md) or DHCP reservations, MetalLB for LoadBalancer services, and optionally a VIP for the Kubernetes API. See the [Networking guide](networking.md) for router-specific instructions (UniFi, pfSense, OPNsense, Mikrotik).

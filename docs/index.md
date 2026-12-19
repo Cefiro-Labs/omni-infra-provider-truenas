@@ -21,7 +21,8 @@ An open-source infrastructure provider that bridges [Sidero Omni](https://omni.s
 - **Multi-disk VMs** — additional data disks with per-disk pool and encryption options
 - **Deterministic MACs** — stable MAC addresses survive reprovision, so DHCP reservations persist
 - **ZFS-native storage** — zvols for VM disks, per-zvol encryption, SHA-256 deduplicated ISO caching
-- **Flexible networking** — bridges, VLANs, multi-NIC, jumbo frames (MTU 9000)
+- **Flexible networking** — bridges, VLANs, multi-NIC, jumbo frames (MTU 9000), DHCP or static addresses from a pool
+- **GPU, PCI and USB passthrough** — give workers the devices of the host
 - **Self-healing** — auto-replace VMs stuck in ERROR state after configurable recovery attempts
 - **WebSocket JSON-RPC 2.0** — authenticated WebSocket connection with TrueNAS API key
 - **Observability** — OpenTelemetry traces, Prometheus metrics, Grafana dashboards, Pyroscope profiling
@@ -51,6 +52,8 @@ flowchart TD
 - :material-cog: **[Quick Start](quickstart.md)** — Configuration reference and deployment options
 - :material-nas: **[TrueNAS Setup](truenas-setup.md)** — Step-by-step NFS, bridges, and jumbo frames
 - :material-lan: **[Networking](networking.md)** — Bridges, DHCP, MetalLB, VIP, router-specific guides
+- :material-ip-network: **[Static IPs](static-ips.md)** — An address per machine from a range
+- :material-expansion-card: **[Passthrough](passthrough.md)** — GPUs, PCI and USB devices
 - :material-harddisk: **[Storage](storage.md)** — Supported CSI options: Longhorn (default), NFS auto-storage
 - :material-resize: **[Sizing Control Planes](sizing.md)** — When and how to make CP nodes bigger
 - :material-wrench: **[Troubleshooting](troubleshooting.md)** — Common issues and solutions
@@ -61,12 +64,12 @@ flowchart TD
 
 === "Docker Compose on TrueNAS (Recommended)"
 
-    Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](truenas-setup.md#5-api-key) for the recommended dedicated non-root user + scoped roles. Do **not** use the `root` user's key.
+    Run the container directly on your TrueNAS host via **Apps > Discover > Install via YAML**. Create an API key first — see [TrueNAS Setup > API Key](truenas-setup.md#3-api-key) for the recommended dedicated non-root user + scoped roles. Do **not** use the `root` user's key.
 
     ```yaml
     services:
       omni-infra-provider-truenas:
-        image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+        image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
         restart: unless-stopped
         network_mode: host
         environment:

@@ -3,6 +3,7 @@ package provisioner
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -17,60 +18,138 @@ import (
 // that extension. Operators who know what they're doing can set
 // ALLOW_UNSIGNED_EXTENSIONS=true to bypass this gate.
 //
-// Source: https://github.com/siderolabs/extensions
+// Source: https://github.com/siderolabs/extensions. The names are the ones the
+// Image Factory uses, see
+// https://factory.talos.dev/version/v1.14.0/extensions/official.
 //
-// Keep this list sorted alphabetically for easy auditing.
+// Keep each group sorted alphabetically for easy auditing.
 var allowedExtensions = map[string]bool{
-	// Container runtime adjuncts
-	"siderolabs/gvisor":          true,
-	"siderolabs/kata-containers": true,
-	"siderolabs/spin":            true,
-	"siderolabs/wasmedge":        true,
+	// Container runtimes, image pulling
+	"siderolabs/crun":                       true,
+	"siderolabs/ecr-credential-provider":    true,
+	"siderolabs/gvisor":                     true,
+	"siderolabs/harbor-credential-provider": true,
+	"siderolabs/kata-containers":            true,
+	"siderolabs/soci-snapshotter":           true,
+	"siderolabs/spin":                       true,
+	"siderolabs/stargz-snapshotter":         true,
+	"siderolabs/wasmedge":                   true,
+	"siderolabs/youki":                      true,
 
-	// Firmware blobs (board-specific)
-	"siderolabs/amd-ucode":         true,
-	"siderolabs/amdgpu-firmware":   true,
-	"siderolabs/bnx2-bnx2x":        true,
-	"siderolabs/chelsio-firmware":  true,
-	"siderolabs/dell-firmware":     true,
-	"siderolabs/i915-ucode":        true,
-	"siderolabs/intel-ucode":       true,
-	"siderolabs/mei-firmware":      true,
-	"siderolabs/mellanox-firmware": true,
-	"siderolabs/rtl8169-firmware":  true,
-	"siderolabs/xe-firmware":       true,
+	// Microcode, firmware and drivers for passed-through devices
+	"siderolabs/amd-ucode":          true,
+	"siderolabs/bnx2-bnx2x":         true,
+	"siderolabs/chelsio-drivers":    true,
+	"siderolabs/chelsio-firmware":   true,
+	"siderolabs/dvb-cx23885":        true,
+	"siderolabs/dvb-m88ds3103":      true,
+	"siderolabs/intel-ice-firmware": true,
+	"siderolabs/intel-ucode":        true,
+	"siderolabs/mei":                true,
+	"siderolabs/mellanox-mstflint":  true,
+	"siderolabs/qlogic-firmware":    true,
+	"siderolabs/realtek-firmware":   true,
+	"siderolabs/thunderbolt":        true,
+	"siderolabs/uinput":             true,
+	"siderolabs/usb-audio-drivers":  true,
+	"siderolabs/usb-modem-drivers":  true,
+	"siderolabs/v4l-uvc-drivers":    true,
+	"siderolabs/xdma-driver":        true,
 
 	// GPU / compute
-	"siderolabs/gasket-driver":                  true,
-	"siderolabs/nonfree-kmod-nvidia":            true,
-	"siderolabs/nvidia-container-toolkit":       true,
-	"siderolabs/nvidia-fabric-manager":          true,
-	"siderolabs/nvidia-open-gpu-kernel-modules": true,
+	"siderolabs/amdgpu":                                    true,
+	"siderolabs/gasket-driver":                             true,
+	"siderolabs/hailort":                                   true,
+	"siderolabs/i915":                                      true,
+	"siderolabs/intel-npu":                                 true,
+	"siderolabs/nonfree-kmod-nvidia-lts":                   true,
+	"siderolabs/nonfree-kmod-nvidia-production":            true,
+	"siderolabs/nvidia-container-toolkit-lts":              true,
+	"siderolabs/nvidia-container-toolkit-production":       true,
+	"siderolabs/nvidia-fabricmanager-lts":                  true,
+	"siderolabs/nvidia-fabricmanager-production":           true,
+	"siderolabs/nvidia-gdrdrv-device":                      true,
+	"siderolabs/nvidia-open-gpu-kernel-modules-lts":        true,
+	"siderolabs/nvidia-open-gpu-kernel-modules-production": true,
+	"siderolabs/tenstorrent":                               true,
+	"siderolabs/xe":                                        true,
 
 	// Filesystems / storage drivers
-	"siderolabs/binfmt-misc": true,
-	"siderolabs/drbd":        true,
-	"siderolabs/iscsi-tools": true,
-	"siderolabs/mdadm":       true,
-	"siderolabs/nfs-utils":   true,
-	"siderolabs/nut-client":  true,
-	"siderolabs/zfs":         true,
+	"siderolabs/binfmt-misc":         true,
+	"siderolabs/btrfs":               true,
+	"siderolabs/cachefilesd":         true,
+	"siderolabs/drbd":                true,
+	"siderolabs/fuse3":               true,
+	"siderolabs/iscsi-tools":         true,
+	"siderolabs/mdadm":               true,
+	"siderolabs/multipath-tools":     true,
+	"siderolabs/nfs-utils":           true,
+	"siderolabs/nfsd":                true,
+	"siderolabs/nfsrahead":           true,
+	"siderolabs/nvme-cli":            true,
+	"siderolabs/px-fuse":             true,
+	"siderolabs/trident-iscsi-tools": true,
+	"siderolabs/zfs":                 true,
 
 	// Networking / management
-	"siderolabs/bind-tools":              true,
-	"siderolabs/btrfs-progs":             true,
-	"siderolabs/cifs-utils":              true,
-	"siderolabs/glibc":                   true,
-	"siderolabs/kernel-samepage-merging": true,
-	"siderolabs/lldpd":                   true,
-	"siderolabs/qemu-guest-agent":        true,
-	"siderolabs/tailscale":               true,
-	"siderolabs/thunderbolt":             true,
-	"siderolabs/util-linux-tools":        true,
-	"siderolabs/v4l-uvc-drivers":         true,
-	"siderolabs/vmtoolsd-guest-agent":    true,
-	"siderolabs/xen-guest-agent":         true,
-	"siderolabs/zerotier":                true,
+	"siderolabs/bird2":                true,
+	"siderolabs/cloudflared":          true,
+	"siderolabs/glibc":                true,
+	"siderolabs/lldpd":                true,
+	"siderolabs/nebula":               true,
+	"siderolabs/netbird":              true,
+	"siderolabs/newt":                 true,
+	"siderolabs/nut-client":           true,
+	"siderolabs/qemu-guest-agent":     true,
+	"siderolabs/tailscale":            true,
+	"siderolabs/util-linux-tools":     true,
+	"siderolabs/vmtoolsd-guest-agent": true,
+	"siderolabs/xen-guest-agent":      true,
+	"siderolabs/zerotier":             true,
+}
+
+// formerExtensions are names that earlier releases accepted but that the Image
+// Factory does not offer for any current Talos version. They still pass
+// validation, so that a machine class using one gets the Image Factory's
+// answer instead of being rejected after a provider update, but they are not
+// suggested to anyone.
+var formerExtensions = map[string]bool{
+	"siderolabs/amdgpu-firmware":                true, // now amdgpu
+	"siderolabs/bind-tools":                     true,
+	"siderolabs/btrfs-progs":                    true, // now btrfs
+	"siderolabs/cifs-utils":                     true,
+	"siderolabs/dell-firmware":                  true,
+	"siderolabs/i915-ucode":                     true, // now i915
+	"siderolabs/kernel-samepage-merging":        true,
+	"siderolabs/mei-firmware":                   true, // now mei
+	"siderolabs/mellanox-firmware":              true, // now mellanox-mstflint
+	"siderolabs/nonfree-kmod-nvidia":            true, // now -lts and -production
+	"siderolabs/nvidia-container-toolkit":       true, // now -lts and -production
+	"siderolabs/nvidia-fabric-manager":          true, // now nvidia-fabricmanager-*
+	"siderolabs/nvidia-open-gpu-kernel-modules": true, // now -lts and -production
+	"siderolabs/rtl8169-firmware":               true, // now realtek-firmware
+	"siderolabs/xe-firmware":                    true, // now xe
+}
+
+// SelectableExtensions returns the extensions an operator can add to a machine
+// class, sorted. It leaves out the ones every VM gets anyway. It returns nil
+// when ALLOW_UNSIGNED_EXTENSIONS lifts the allowlist: then any name goes.
+func SelectableExtensions() []string {
+	if allowUnsignedExtensions() {
+		return nil
+	}
+
+	names := make([]string, 0, len(allowedExtensions))
+
+	for name := range allowedExtensions {
+		if !slices.Contains(defaultExtensions, name) {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
 }
 
 // allowUnsignedExtensions returns true when the operator has opted out of the
@@ -107,7 +186,7 @@ func validateExtensions(extensions []string) error {
 			continue
 		}
 
-		if !allowedExtensions[ext] {
+		if !allowedExtensions[ext] && !formerExtensions[ext] {
 			return fmt.Errorf("extensions[%d] %q is not on the provider's allowlist — either choose a vetted extension (see docs/hardening.md) or set ALLOW_UNSIGNED_EXTENSIONS=true to opt into running unreviewed extensions", i, ext)
 		}
 	}

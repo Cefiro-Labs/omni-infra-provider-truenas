@@ -100,6 +100,24 @@ func (c *Client) ListPools(ctx context.Context) ([]PoolInfo, error) {
 	return pools, nil
 }
 
+// PoolNames returns the names of the ZFS pools. Unlike ListPools it needs a
+// single API call.
+// JSON-RPC method: pool.query
+func (c *Client) PoolNames(ctx context.Context) ([]string, error) {
+	var pools []rawPoolInfo
+
+	if err := c.call(ctx, "pool.query", nil, &pools); err != nil {
+		return nil, fmt.Errorf("pool.query failed: %w", err)
+	}
+
+	names := make([]string, len(pools))
+	for i, pool := range pools {
+		names[i] = pool.Name
+	}
+
+	return names, nil
+}
+
 // getRootDatasetSpace queries the root dataset for usable space info.
 func (c *Client) getRootDatasetSpace(ctx context.Context, poolName string) (*rootDatasetInfo, error) {
 	filter := []any{

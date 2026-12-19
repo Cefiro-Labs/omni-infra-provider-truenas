@@ -5,7 +5,7 @@
 
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
     restart: unless-stopped
     env_file:
       - path: .env
@@ -15,10 +15,13 @@ services:
       OMNI_ENDPOINT: "${OMNI_ENDPOINT:-https://omni.example.com}"
       OMNI_SERVICE_ACCOUNT_KEY: "${OMNI_SERVICE_ACCOUNT_KEY}"
       OMNI_INSECURE_SKIP_VERIFY: "${OMNI_INSECURE_SKIP_VERIFY:-false}"
+      # Optional: read-only use of an Operator key, for clusters created before
+      # Talos 1.14 and upgraded since. See docs/upgrading.md#upgrading-to-v0170.
+      OMNI_OPERATOR_SERVICE_ACCOUNT_KEY: "${OMNI_OPERATOR_SERVICE_ACCOUNT_KEY:-}"
 
       # --- Required: TrueNAS WebSocket ---
       # Create an API key for a dedicated non-root user with scoped roles.
-      # See docs/truenas-setup.md#5-api-key for the recommended role set.
+      # See docs/truenas-setup.md#3-api-key for the recommended role set.
       # Do NOT use the root user's API key.
       TRUENAS_HOST: "${TRUENAS_HOST}"
       TRUENAS_API_KEY: "${TRUENAS_API_KEY}"
@@ -36,4 +39,6 @@ services:
       LOG_LEVEL: "${LOG_LEVEL:-info}"
       GRACEFUL_SHUTDOWN_TIMEOUT: "${GRACEFUL_SHUTDOWN_TIMEOUT:-30}"
       HEALTH_LISTEN_ADDR: "${HEALTH_LISTEN_ADDR:-:8081}"
+      # Fill the MachineClass form with what exists on the host
+      DYNAMIC_SCHEMA: "${DYNAMIC_SCHEMA:-true}"
     network_mode: host

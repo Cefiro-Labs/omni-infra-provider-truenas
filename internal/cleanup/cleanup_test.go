@@ -3,6 +3,7 @@ package cleanup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -144,6 +145,85 @@ func TestCleanupISOs_SomeActive_SkipsCleanup(t *testing.T) {
 
 	cl.cleanupISOs(context.Background())
 	assert.False(t, recreated, "should NOT recreate dataset when some ISOs are active")
+}
+
+// After a restart the provider has no images in use as far as it knows, but the
+// VMs it created before still have theirs attached.
+func TestCleanupISOs_AttachedToAVM_SkipsCleanup(t *testing.T) {
+	for name, devices := range map[string]func() (any, error){
+		"attached": func() (any, error) {
+			return []client.Device{
+				{ID: 1, VM: 7, Attributes: map[string]any{"dtype": "DISK", "path": "/dev/zvol/default/omni-vms/a"}},
+				{ID: 2, VM: 7, Attributes: map[string]any{"dtype": "CDROM", "path": "/mnt/default/talos-iso/abc123.iso"}},
+			}, nil
+		},
+		"unknown": func() (any, error) { return nil, errors.New("unavailable") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var wiped bool
+
+			cl := testCleaner(func(method string, _ json.RawMessage) (any, error) {
+				switch method {
+				case "filesystem.listdir":
+					return []client.FileEntry{{Name: "abc123.iso", Type: "FILE"}}, nil
+				case "vm.device.query":
+					return devices()
+				case "pool.dataset.delete":
+					wiped = true
+				}
+
+				return nil, nil
+			}, map[string]bool{})
+
+			cl.cleanupISOs(context.Background())
+			assert.False(t, wiped)
+		})
+	}
+}
+
+// Leftover network settings are removed with their machine, and do not keep a
+// VM without a disk alive.
+func TestRunOnce_RemovesOrphanNetworkSettings(t *testing.T) {
+	var deleted []string
+
+	cl := testCleaner(func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "filesystem.listdir":
+			return []client.FileEntry{}, nil
+		case "vm.query":
+			return []client.VM{{ID: 1, Name: "omni_live", Description: "Managed by Omni infra provider (request-id: live)"}}, nil
+		case "pool.dataset.query":
+			dataset := func(id, kind, request string) map[string]any {
+				return map[string]any{"id": id, "type": kind, "user_properties": map[string]any{
+					"org.omni:managed":    map[string]any{"value": "true", "rawvalue": "true"},
+					"org.omni:request-id": map[string]any{"value": request, "rawvalue": request},
+				}}
+			}
+
+			if strings.Contains(string(params), "FILESYSTEM") {
+				return []any{
+					dataset("default/omni-vms/live-omni-seed", "FILESYSTEM", "live"),
+					dataset("default/omni-vms/gone-omni-seed", "FILESYSTEM", "gone"),
+				}, nil
+			}
+
+			return []any{dataset("default/omni-vms/live", "VOLUME", "live")}, nil
+		case "pool.dataset.delete":
+			var args []json.RawMessage
+			_ = json.Unmarshal(params, &args)
+
+			var id string
+			_ = json.Unmarshal(args[0], &id)
+			deleted = append(deleted, id)
+		}
+
+		return nil, nil
+	}, map[string]bool{})
+
+	cl.liveRequestIDs = func(context.Context) (map[string]bool, error) { return map[string]bool{"live": true}, nil }
+
+	cl.runOnce(context.Background())
+	assert.Equal(t, []string{"default/omni-vms/gone-omni-seed"}, deleted)
 }
 
 func TestCleanupISOs_NoISOs_DoesNothing(t *testing.T) {

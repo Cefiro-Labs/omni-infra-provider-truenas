@@ -126,7 +126,7 @@ Three things in the TrueNAS UI:
 
 1. **Identify your ZFS pool** (Storage). Note the top-level name — `tank`, `data`, `default`, whatever. VM disks land here.
 2. **Create a network bridge** (Network > Interfaces > Add → Type: Bridge → Bridge Members: your primary NIC → DHCP: on). This briefly drops your NAS off the network while the IP moves onto the bridge. Name it `br0`. VMs share this bridge.
-3. **Create a dedicated API key user.** Don't use root. Create `omni-provider` with password disabled, add it to the `builtin_administrators` group, then create an API key for that user. The reasoning (a TrueNAS quirk involving `SYS_ADMIN` and HTTP upload) is in the [TrueNAS setup guide](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/docs/truenas-setup.md#5-api-key).
+3. **Create a dedicated API key user.** Don't use root. Create `omni-provider` with password disabled, add it to the `builtin_administrators` group, then create an API key for that user. The reasoning (a TrueNAS quirk involving `SYS_ADMIN` and HTTP upload) is in the [TrueNAS setup guide](https://github.com/bearbinary/omni-infra-provider-truenas/blob/main/docs/truenas-setup.md#3-api-key).
 
 ### Step 3 — Install the provider
 

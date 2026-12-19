@@ -5,8 +5,9 @@ title: "omni-infra-provider-truenas"
 abstract: "TrueNAS SCALE infrastructure provider for Sidero Omni — automatically provisions and manages Talos Linux virtual machines via JSON-RPC 2.0."
 authors:
   - name: "Bear Binary"
-url: "https://github.com/bearbinary/omni-infra-provider-truenas"
-repository-code: "https://github.com/bearbinary/omni-infra-provider-truenas"
+  - name: "Cefiro Labs"
+url: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas"
+repository-code: "https://github.com/Cefiro-Labs/omni-infra-provider-truenas"
 license: MIT
 keywords:
   - truenas

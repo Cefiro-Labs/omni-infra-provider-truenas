@@ -66,7 +66,7 @@ Required in all deployments (TrueNAS 25.10+ removed implicit local auth).
    `NETWORK_INTERFACE_READ`, `FILESYSTEM_ATTRS_READ`, `FILESYSTEM_DATA_WRITE`.
 3. **Credentials > API Keys > Add**: name `omni-infra-provider`, username `omni-provider`. Copy key once.
 
-See [TrueNAS Setup > API Key](docs/truenas-setup.md#5-api-key) for the rationale per role.
+See [TrueNAS Setup > API Key](docs/truenas-setup.md#3-api-key) for the rationale per role.
 
 Alternate: `FULL_ADMIN` on a non-root user works too — broader than necessary but simpler to configure.
 
@@ -85,7 +85,7 @@ Best for: Running directly on the TrueNAS host via the built-in Apps UI.
 ```yaml
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
     restart: unless-stopped
     network_mode: host
     environment:
@@ -201,7 +201,7 @@ spec:
     configpatch: |
       cpus: 2
       memory: 2048
-      disk_size: 10
+      disk_size: 20
 EOF
 ```
 
@@ -221,7 +221,7 @@ Minimal resources — runs etcd + Kubernetes API server, no container workloads:
 ```yaml
 cpus: 2
 memory: 2048
-disk_size: 10
+disk_size: 20
 ```
 
 > **HDD-backed pool?** etcd defaults assume <10 ms fsync; HDDs hit 50–200 ms under load. Either point CP MachineClasses at an NVMe pool / add an SLOG vdev, **or** apply the HDD-tuning ConfigPatch in [`docs/sizing.md`](docs/sizing.md#hdd-backed-pools--tune-the-cluster-not-just-the-hardware) (raises etcd heartbeat/election timeouts, kubelet status frequency, leader-elect deadlines, apiserver in-flight ceiling). Skipping this on HDDs causes intermittent leader churn and false `NodeNotReady` flaps.
@@ -296,7 +296,7 @@ Upstream reference: https://docs.siderolabs.com/kubernetes-guides/monitoring-and
 | `TRUENAS_API_KEY` | Remote only | — | TrueNAS API key (WebSocket transport) |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | No | `false` | Skip TLS verification for self-signed certs |
 | `TRUENAS_HOST` | **Yes** | — | TrueNAS hostname or IP (use `localhost` when running the container on the TrueNAS host itself) |
-| `TRUENAS_API_KEY` | **Yes** | — | TrueNAS API key from a dedicated non-root user with scoped roles — see [TrueNAS Setup > API Key](docs/truenas-setup.md#5-api-key) |
+| `TRUENAS_API_KEY` | **Yes** | — | TrueNAS API key from a dedicated non-root user with scoped roles — see [TrueNAS Setup > API Key](docs/truenas-setup.md#3-api-key) |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | No | `false` | Skip TLS verification (recommended `true` for `localhost`) |
 | `PROVIDER_ID` | No | `truenas` | Provider ID registered with Omni |
 | `PROVIDER_NAME` | No | `TrueNAS` | Display name in Omni UI |

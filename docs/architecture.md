@@ -31,7 +31,7 @@ flowchart LR
 
     subgraph Core["internal/"]
         Client[client/<br/>JSON-RPC 2.0 transport<br/>VM · Device · Storage ops]
-        Provisioner[provisioner/<br/>4 provision steps<br/>+ deprovision]
+        Provisioner[provisioner/<br/>5 provision steps<br/>+ deprovision]
         Cleanup[cleanup/<br/>stale ISO · orphan VM<br/>background cleanup]
         Resources[resources/<br/>COSI typed resources]
         Telemetry[telemetry/<br/>OTel · metrics]
@@ -76,16 +76,25 @@ sequenceDiagram
         P->>TN: Upload ISO to pool/talos-iso/
     end
 
-    Note over P: Step 3: createVM
+    Note over P: Step 3: allocateIPs (only with ip_pool)
+    P->>Omni: Read the addresses of the other machines
+    P->>Omni: Record the address of this one
+
+    Note over P: Step 4: createVM
     P->>TN: Create zvol (disk_size GiB)
     P->>TN: Create VM (cpus, memory, boot_method)
     P->>TN: Attach CDROM (ISO)
     P->>TN: Attach DISK (zvol)
     P->>TN: Attach NIC (bridge/VLAN)
+    P->>TN: Attach network settings, TPM, host devices (if configured)
+    P->>Omni: Config patches
     P->>TN: Start VM
     P->>TN: Poll status until RUNNING
 
     TN-->>P: VM status: RUNNING
+
+    Note over P: Step 5: healthCheck
+    P->>TN: Verify the VM still exists
     P-->>Omni: MachineRequest fulfilled
 
     Note over TN: VM boots Talos Linux
@@ -181,6 +190,11 @@ sequenceDiagram
 If the current leader is killed ungracefully (`kill -9`), its heartbeat goes
 stale after `PROVIDER_SINGLETON_STALE_AFTER` (default 45s). The next instance
 that tries to acquire sees the stale heartbeat and takes over.
+
+With `PROVIDER_SINGLETON_STANDBY=true`, instance B waits instead of exiting. It
+reports ready, tries to acquire the lease every `RefreshInterval` and takes over
+as soon as A releases it or its heartbeat goes stale. It changes nothing on
+TrueNAS while it waits.
 
 The feature is on by default and can be disabled via
 `PROVIDER_SINGLETON_ENABLED=false` for debugging or advanced sharding setups.

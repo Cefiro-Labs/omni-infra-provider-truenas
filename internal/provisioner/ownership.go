@@ -22,6 +22,18 @@ func omniVMDescription(requestID string) string {
 	return fmt.Sprintf("%s (request-id: %s)", omniVMDescriptionPrefix, requestID)
 }
 
+// vmSetupIncomplete marks a VM whose disks, NICs or other devices are still
+// being attached. It is part of the description from vm.create until everything
+// is in place, so a VM left behind by a failed or interrupted setup is never
+// mistaken for a finished one and started without its devices.
+const vmSetupIncomplete = " — setup incomplete"
+
+// isIncompleteVM reports whether the setup of a provider-created VM never
+// finished.
+func isIncompleteVM(vm *client.VM) bool {
+	return isOmniManagedVM(vm) && strings.HasSuffix(vm.Description, vmSetupIncomplete)
+}
+
 // isOmniManagedVM returns true if the VM carries the provider's management
 // marker in its description. VMs without the marker must not be deleted or
 // adopted — they belong to someone else.

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/client"
 )
@@ -94,11 +95,12 @@ func TestProvisionSteps_ReturnsCorrectSteps(t *testing.T) {
 	p := NewProvisioner(nil, ProviderConfig{DefaultPool: "tank"})
 	steps := p.ProvisionSteps()
 
-	assert.Len(t, steps, 4, "should return exactly 4 provision steps")
+	require.Len(t, steps, 5, "should return exactly 5 provision steps")
 
 	expectedNames := []string{
 		"createSchematic",
 		"uploadISO",
+		"allocateIPs",
 		"createVM",
 		"healthCheck",
 	}

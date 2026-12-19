@@ -8,6 +8,7 @@ import (
 	"context"
 	_ "embed" // Required for //go:embed directives (schema.json, icon.svg)
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -22,9 +23,12 @@ import (
 	"github.com/cosi-project/runtime/pkg/safe"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/joho/godotenv"
+	"github.com/siderolabs/image-factory/pkg/schematic"
 	"github.com/siderolabs/omni/client/pkg/client"
 	"github.com/siderolabs/omni/client/pkg/client/omni"
+	"github.com/siderolabs/omni/client/pkg/imagefactory"
 	"github.com/siderolabs/omni/client/pkg/infra"
+	"github.com/siderolabs/omni/client/pkg/infra/provision"
 	infraresources "github.com/siderolabs/omni/client/pkg/omni/resources/infra"
 	omniresources "github.com/siderolabs/omni/client/pkg/omni/resources/omni"
 	"go.opentelemetry.io/contrib/bridges/otelzap"
@@ -33,6 +37,7 @@ import (
 
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/cleanup"
 	truenasclient "github.com/bearbinary/omni-infra-provider-truenas/internal/client"
+	"github.com/bearbinary/omni-infra-provider-truenas/internal/formschema"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/health"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/monitor"
 	"github.com/bearbinary/omni-infra-provider-truenas/internal/provisioner"
@@ -243,6 +248,7 @@ func run() error {
 	}
 
 	omniServiceAccountKey := truenasclient.NewSecretString(consumeSecretEnv("OMNI_SERVICE_ACCOUNT_KEY"))
+	operatorKey := truenasclient.NewSecretString(consumeSecretEnv("OMNI_OPERATOR_SERVICE_ACCOUNT_KEY"))
 
 	providerID := os.Getenv("PROVIDER_ID")
 	if providerID != "" {
@@ -287,36 +293,9 @@ func run() error {
 		zap.String("host", truenasHost),
 	)
 
-	// Create provisioner
-	prov := provisioner.NewProvisioner(tnClient, provisioner.ProviderConfig{
-		DefaultPool:             defaultPool,
-		DefaultNetworkInterface: defaultNetworkInterface,
-		DefaultBootMethod:       defaultBootMethod,
-		GracefulShutdownTimeout: time.Duration(envInt("GRACEFUL_SHUTDOWN_TIMEOUT", 30)) * time.Second,
-		MaxErrorRecoveries:      envInt("MAX_ERROR_RECOVERIES", 5),
-		MaxStartOOMAttempts:     envInt("MAX_START_OOM_ATTEMPTS", 5),
-	})
-
-	// Create infra provider
-	//goland:noinspection ALL — false positive: Go compiler infers generic type params correctly
-	ip, err := infra.NewProvider(meta.ProviderID, prov, infra.ProviderConfig{
-		Name:        envString("PROVIDER_NAME", "TrueNAS"),
-		Description: envString("PROVIDER_DESCRIPTION", "TrueNAS SCALE infrastructure provider"),
-		Icon:        base64.RawStdEncoding.EncodeToString(icon),
-		Schema:      schema,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create infra provider: %w", err)
-	}
-
 	if checkErr := runStartupChecks(ctx, logger, tnClient, defaultPool, defaultNetworkInterface); checkErr != nil {
 		return checkErr
 	}
-
-	// Start host health monitor (publishes OTEL gauges)
-	hostMonitor := monitor.New(tnClient, monitor.Config{}, logger)
-
-	go hostMonitor.Run(ctx)
 
 	// Start HTTP health endpoint for Kubernetes probes
 	healthAddr := envString("HEALTH_LISTEN_ADDR", ":8081")
@@ -356,6 +335,65 @@ func run() error {
 	defer func() { _ = omniClient.Close() }()
 
 	omniState := omniClient.Omni().State()
+
+	operatorState, closeOperator, err := openOperatorState(omniEndpoint, operatorKey, logger)
+	if err != nil {
+		return err
+	}
+	defer closeOperator()
+
+	// Acquire the singleton lease before anything that changes TrueNAS: the
+	// provisioner, but also the cleanup loop below. Races on provision steps
+	// (VM create, zvol create, ISO upload) across two processes are
+	// effectively impossible to recover from, so we'd rather crashloop loudly.
+	release, err := acquireProviderLease(ctx, cancel, omniState, logger)
+	if err != nil {
+		// Asked to stop while waiting on standby.
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
+
+	// Publishes the host's OTEL gauges. After the lease, so that a standby
+	// does not report the same host twice.
+	go monitor.New(tnClient, monitor.Config{}, logger).Run(ctx)
+
+	formSchema := newFormSchema(ctx, tnClient, omniState, formschema.Choices{
+		Extensions:              provisioner.SelectableExtensions(),
+		DefaultPool:             defaultPool,
+		DefaultNetworkInterface: defaultNetworkInterface,
+		DefaultBootMethod:       defaultBootMethod,
+	}, logger)
+
+	// Create provisioner
+	prov := provisioner.NewProvisioner(tnClient, provisioner.ProviderConfig{
+		DefaultPool:             defaultPool,
+		DefaultNetworkInterface: defaultNetworkInterface,
+		DefaultBootMethod:       defaultBootMethod,
+		GracefulShutdownTimeout: time.Duration(envInt("GRACEFUL_SHUTDOWN_TIMEOUT", 30)) * time.Second,
+		MaxErrorRecoveries:      envInt("MAX_ERROR_RECOVERIES", 5),
+		MaxStartOOMAttempts:     envInt("MAX_START_OOM_ATTEMPTS", 5),
+	},
+		provisioner.WithMachineState(omniState),
+		provisioner.WithOperatorState(operatorState),
+	)
+
+	// Create infra provider
+	//goland:noinspection ALL — false positive: Go compiler infers generic type params correctly
+	ip, err := infra.NewProvider(meta.ProviderID, prov, infra.ProviderConfig{
+		Name:        envString("PROVIDER_NAME", "TrueNAS"),
+		Description: envString("PROVIDER_DESCRIPTION", "TrueNAS SCALE infrastructure provider"),
+		Icon:        base64.RawStdEncoding.EncodeToString(icon),
+		Schema:      formSchema,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create infra provider: %w", err)
+	}
 
 	// Start background cleanup for stale ISOs and orphan VMs/zvols.
 	// Orphan detection has two signals (see internal/cleanup/cleanup.go):
@@ -398,24 +436,82 @@ func run() error {
 
 	go cleaner.Run(ctx)
 
-	// Acquire the singleton lease before ip.Run so we fail fast if another
-	// instance is already serving this provider ID. Races on provision steps
-	// (VM create, zvol create, ISO upload) across two processes are
-	// effectively impossible to recover from, so we'd rather crashloop loudly.
-	release, err := acquireProviderLease(ctx, cancel, omniState, logger)
-	if err != nil {
-		return err
-	}
-	if release != nil {
-		defer release()
-	}
-
 	return ip.Run(ctx, logger,
 		infra.WithState(omniState),
 		infra.WithEncodeRequestIDsIntoTokens(),
 		infra.WithConcurrency(uint(concurrency)),
+		infra.WithVersion(version),
+		// The SDK only builds this resolver when it opens the Omni connection
+		// itself, and then not for a state passed in.
+		infra.WithInstallationMediaResolver(func(ctx context.Context, talosVersion string, schematic schematic.Schematic, spec provision.MediaSpec) (imagefactory.InstallationMedia, error) {
+			return infra.EnsureInstallationMedia(ctx, omniClient, talosVersion, schematic, spec)
+		}),
 		infra.WithHealthCheckFunc(newHealthCheck(tnClient, defaultPool, defaultNetworkInterface)),
 	)
+}
+
+// openOperatorState connects to Omni with the optional Operator key. The
+// provider's own key cannot read clusters, and the Talos version a cluster was
+// created with decides the config format its machines accept. Returns a nil
+// state without a key; closing is always safe.
+func openOperatorState(endpoint string, key truenasclient.SecretString, logger *zap.Logger) (st state.State, closeFn func(), err error) {
+	if key.IsEmpty() {
+		logger.Info("OMNI_OPERATOR_SERVICE_ACCOUNT_KEY is not set — assuming every cluster was created with the Talos version its machines run. " +
+			"Set it if you have clusters created with Talos 1.13 or older and upgraded since")
+
+		return nil, func() {}, nil
+	}
+
+	operator, err := client.New(endpoint,
+		client.WithInsecureSkipTLSVerify(envBool("OMNI_INSECURE_SKIP_VERIFY", false)),
+		client.WithServiceAccount(key.Reveal()),
+	)
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("failed to create Omni client with OMNI_OPERATOR_SERVICE_ACCOUNT_KEY: %w", err)
+	}
+
+	return operator.Omni().State(), func() { _ = operator.Close() }, nil
+}
+
+// newFormSchema returns the machine class form with the host's pools, network
+// interfaces and devices in it, and keeps the published one up to date. The
+// form works without any of that, so a host that does not answer is no reason
+// not to start.
+func newFormSchema(ctx context.Context, host formschema.Host, omniState state.State, choices formschema.Choices, logger *zap.Logger) string {
+	if !envBool("DYNAMIC_SCHEMA", true) {
+		return schema
+	}
+
+	logger = logger.Named("form")
+
+	render := func(ctx context.Context) (string, error) {
+		filled, hostErr := formschema.FromHost(ctx, host, choices)
+
+		rendered, err := formschema.Render(schema, filled)
+		if err != nil {
+			return schema, err
+		}
+
+		return rendered, hostErr
+	}
+
+	initial, err := render(ctx)
+	if err != nil {
+		logger.Warn("could not read everything the machine class form lists from TrueNAS — those fields are free text. "+
+			"Check the roles of the API key in docs/truenas-setup.md", zap.Error(err))
+	}
+
+	refresher := &formschema.Refresher{
+		ProviderID: meta.ProviderID,
+		State:      omniState,
+		Interval:   envDuration("DYNAMIC_SCHEMA_REFRESH_INTERVAL", formschema.DefaultRefreshInterval),
+		Logger:     logger,
+		Render:     render,
+	}
+
+	go refresher.Run(ctx)
+
+	return initial
 }
 
 // buildLogger constructs the production zap logger and honors LOG_LEVEL.
@@ -446,9 +542,11 @@ func buildLogger() (*zap.Logger, error) {
 // acquireProviderLease builds and acquires the provider's singleton lease
 // (when PROVIDER_SINGLETON_ENABLED=true), wires up the refresh + lost
 // goroutines, and returns a release function for the caller to defer. When
-// the lease is disabled, returns (nil, nil) and logs a warning. Crashloop
-// behaviour on acquire failure is preserved — races on provision steps
-// across two processes are not recoverable, so failing fast is the contract.
+// the lease is disabled, returns (nil, nil) and logs a warning. When another
+// instance holds the lease the process exits, unless
+// PROVIDER_SINGLETON_STANDBY=true makes it wait to take over. Either way only
+// one instance provisions — races on provision steps across two processes
+// are not recoverable.
 func acquireProviderLease(ctx context.Context, cancel context.CancelFunc, omniState state.State, logger *zap.Logger) (release func(), err error) {
 	if !envBool("PROVIDER_SINGLETON_ENABLED", true) {
 		logger.Warn("singleton enforcement disabled via PROVIDER_SINGLETON_ENABLED=false — " +
@@ -456,9 +554,11 @@ func acquireProviderLease(ctx context.Context, cancel context.CancelFunc, omniSt
 		return nil, nil
 	}
 
+	refreshInterval := envDuration("PROVIDER_SINGLETON_REFRESH_INTERVAL", singleton.DefaultRefreshInterval)
+
 	lease, err := singleton.New(omniState, singleton.Config{
 		ProviderID:      meta.ProviderID,
-		RefreshInterval: envDuration("PROVIDER_SINGLETON_REFRESH_INTERVAL", singleton.DefaultRefreshInterval),
+		RefreshInterval: refreshInterval,
 		StaleAfter:      envDuration("PROVIDER_SINGLETON_STALE_AFTER", singleton.DefaultStaleAfter),
 		OnRefreshError: func() {
 			if telemetry.SingletonRefreshErrors != nil {
@@ -470,7 +570,7 @@ func acquireProviderLease(ctx context.Context, cancel context.CancelFunc, omniSt
 		return nil, fmt.Errorf("failed to build singleton lease: %w", err)
 	}
 
-	if err := lease.Acquire(ctx); err != nil {
+	if err := acquireLease(ctx, lease, refreshInterval, logger); err != nil {
 		return nil, fmt.Errorf("singleton lease acquire failed: %w", err)
 	}
 
@@ -510,6 +610,48 @@ func acquireProviderLease(ctx context.Context, cancel context.CancelFunc, omniSt
 	}
 
 	return release, nil
+}
+
+// acquireLease takes the lease. With PROVIDER_SINGLETON_STANDBY=true it keeps
+// trying while another instance holds it, so that a second replica takes over
+// when the first one stops.
+func acquireLease(ctx context.Context, lease *singleton.Lease, retryInterval time.Duration, logger *zap.Logger) error {
+	err := lease.Acquire(ctx)
+	if !errors.Is(err, singleton.ErrLeaseHeld) || !envBool("PROVIDER_SINGLETON_STANDBY", false) {
+		return err
+	}
+
+	logger.Info("another instance is active — on standby until it stops", zap.Error(err))
+
+	// singleton.New falls back to the default for the same values.
+	if retryInterval <= 0 {
+		retryInterval = singleton.DefaultRefreshInterval
+	}
+
+	ticker := time.NewTicker(retryInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+
+		err = lease.Acquire(ctx)
+
+		switch {
+		case err == nil:
+			logger.Info("the other instance is gone — taking over")
+
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !errors.Is(err, singleton.ErrLeaseHeld):
+			// Omni being away for a moment is no reason to give up the standby.
+			logger.Warn("could not check the singleton lease, trying again", zap.Error(err))
+		}
+	}
 }
 
 func envDuration(key string, defaultVal time.Duration) time.Duration {

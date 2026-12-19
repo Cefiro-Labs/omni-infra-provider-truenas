@@ -38,6 +38,18 @@ func TestEnvDefaults_SafetyCriticalSettings(t *testing.T) {
 			why:      "two provider instances racing on the same MachineRequests cause duplicate VMs and failed zvol creates — must default ON. Per v0.13.0 CHANGELOG, this is a hard safety requirement.",
 		},
 		{
+			envVar:   "PROVIDER_SINGLETON_STANDBY",
+			isBool:   true,
+			boolWant: false,
+			why:      "waiting for the lease instead of exiting hides a second provider that was started by accident — only a deployment with more than one replica opts in.",
+		},
+		{
+			envVar:   "DYNAMIC_SCHEMA",
+			isBool:   true,
+			boolWant: true,
+			why:      "the machine class form offers the pools, bridges and devices of this host by default. A host that cannot be read falls back to the static form.",
+		},
+		{
 			envVar:   "TRUENAS_INSECURE_SKIP_VERIFY",
 			isBool:   true,
 			boolWant: false,

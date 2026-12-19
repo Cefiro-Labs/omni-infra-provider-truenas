@@ -1,174 +1,64 @@
 # Changelog
 
-All notable changes to this project are documented here.
+All notable changes to this project are documented here. Versions up to v0.16.2 are from the [original project](https://github.com/bearbinary/omni-infra-provider-truenas).
 
 ## [Unreleased]
 
-### Reliability
-- **WebSocket `Close()` no longer races with in-flight `Call`/`UploadFile`.** Reported and fixed by Emil Larsson ([@emil-jacero](https://github.com/emil-jacero)) in a downstream fork ([`emil-jacero/omni-infra-provider-truenas@b7d9475`](https://github.com/emil-jacero/omni-infra-provider-truenas/commit/b7d9475e40250627e21abc56a2fa866520ca745a)); cherry-picked with author attribution preserved. `Close` flipped `t.closed = true` only *after* `wg.Wait()` returned, so a concurrent `Call` or `UploadFile` could `wg.Add(1)` at the exact moment `Wait`'s counter hit zero — the interleaving `sync.WaitGroup` forbids, panicking the provider with `sync: WaitGroup is reused before previous Wait has returned` in a loop shortly after reconnects. Fix flips `closed` under `connMu`'s write lock *before* `Wait`, and gates `wg.Add(1)` in `Call`/`UploadFile` on the same flag under the read lock so an in-flight `Add` is guaranteed to land before `Close`'s `Wait` can start. `Close` is idempotent now (repeated/concurrent calls no-op after the first). Ships with `TestWS_CloseDoesNotRaceWithConcurrentCalls`.
-- **`Close()` no longer waits behind a full reconnect backoff cycle.** `reconnect()` holds `connMu`'s write lock for its whole run, including the circuit-breaker cooldown (up to 30s) and exponential-backoff sleeps (~37s worst case) — a concurrent `Close` blocked on the lock for the combined budget. `Close` now closes a `closeCh` signal channel *before* taking `connMu`, and every reconnect sleep goes through `sleepInterruptible` (select on `closeCh` vs timer), so an in-progress reconnect aborts with `ErrTransportClosed` and releases the lock with at most one in-flight dial of residual hold. Pinned by `TestWS_CloseDuringReconnectDoesNotBlockPastGrace` (5s grace budget).
-- **Concurrent call failures no longer queue redundant reconnects.** N calls failing on the same dead connection each triggered a full `reconnect()`; every one after the first slept the ~30s circuit-breaker cooldown while holding `connMu`'s write lock, freezing the whole transport for N×cooldown (surfaced as `TestWS_ConcurrentCallRaceStress` hitting its 180s deadlock guard in the new CI race-stress job). Callers now snapshot a connection generation counter (`connGen`, bumped on each successful reconnect) before calling; `reconnect()` returns immediately when the snapshot is stale — the connection was already replaced, so the caller just retries against it. Pinned by `TestWS_ReconnectSkipsWhenGenerationAdvanced`.
-- **Conn-drop errors are now consistently retryable.** When the connection dropped mid-call, `readLoop`'s fan-out delivered a synthetic response with an error payload that decoded as `*APIError` — which `Call` treats as non-retryable — while a waiter that happened to wake on the `readerDone` channel instead (both become ready within microseconds; Go's `select` picks randomly) got a plain connection error and transparently reconnected + retried. Same event, coin-flip semantics: whether a dropped call surfaced an error to the provisioner or recovered invisibly depended on goroutine scheduling. Synthetic fan-out responses are now tagged (`connLost`, an unexported field JSON decoding can never set) and both wake-up paths return the same retryable connection error, so every in-flight call gets the reconnect+retry path. Surfaced by `TestWS_ReaderFailsAllPendingOnConnDrop` flaking 12/20 on a loaded CI runner; the test now pins transparent recovery (all calls succeed via retry against the fresh connection).
-- **Reconnect sleeps now respect the caller's context deadline.** The circuit-breaker cooldown (up to 30s) and exponential-backoff sleeps inside `reconnect()` run while holding `connMu`'s write lock and were interruptible only by `Close`. A caller with a short ctx deadline would sleep the full cooldown anyway — and because a pending writer blocks new read-lock acquisitions, every other `Call` on the transport queued behind it for up to 30s per failed caller. With conn-drop errors now consistently retryable (previous bullet), this path went from rare to routine: repeated connection drops chained 30s freezes and pushed `TestWS_ConcurrentCallRaceStress` past its 180s deadlock guard. `sleepInterruptible` now also selects on the caller's `ctx.Done()`, so a reconnecting caller never holds the write lock past its own deadline; the next caller with budget picks up the reconnect.
+## [v0.17.0] — 2026-12-19 — Static IPs, passthrough, Talos 1.14 and node rotation
 
-### Observability
-- **`TrueNASWSGoroutinePanicCrashLoop` alert actually fires now.** The crash-loop companion alert matched `process_start_time_seconds{job="truenas-provider"}` — a series that never exists in this deployment: metrics flow OTLP → collector → Prometheus scrape of the collector (`job="otel-collector"`), and the Prometheus-Go-client start-time series for the provider process is never exported through that pipeline. Double no-op (wrong metric *and* wrong label); promtool tests passed because the fixture repeated the same wrong series. Fix: the provider now exports an OTLP-pushed observable gauge `truenas.provider.start_time_seconds` (Unix start timestamp, re-observed fresh on every restart) and the alert keys on `changes(truenas_provider_start_time_seconds[5m]) >= 2` with no job matcher. Promtool tests cover both the crash-loop firing case (3 restarts in 4m) and the single-restart must-not-fire case (ordinary deploys).
+The first release of the [Cefiro Labs fork](https://github.com/Cefiro-Labs/omni-infra-provider-truenas). It continues from v0.16.2 of the [original project](https://github.com/bearbinary/omni-infra-provider-truenas) and includes what was on its `main` branch.
 
-### CI
-- **Release-gate semver-sort fix.** `is_newest` in `release.yaml` (and its dry-run mirror) used `sort -rV` for semver ordering, but GNU version-sort ranks `v0.16.1-rc.5` ABOVE `v0.16.1` (extra suffix = greater), the opposite of semver. A stable cut immediately following an rc of the same version would have marked `is_newest=false` and skipped the `:preview` Docker tag update — silently keeping `:preview` on the RC. Fixed by piping through `sed 's/-/~/'` before sort and reversing after (`~` sorts LOWER than end-of-string in `-V`, so `v0.16.1~rc.5` correctly ranks below `v0.16.1`). Verified against all 5 assertion cases in the dry-run.
-- **Release-gate tag-matrix exact-match fix.** The dry-run's "Assert tag matrix" step used `grep -qF` (substring), so `:0.16` falsely matched `:0.16.2-rc.1` — masking the very "MAJOR_MINOR emitted for prerelease" regression the step exists to catch. Switched every tag check to `grep -qxF` (exact whole-line match) piped via `printf '%s\n'`. Both bugs were latent because the dry-run had never actually completed a full end-to-end assertion pass since these guards were added.
-- **Dependabot CI action sweep.** Rebased and merged 10 stale-base dependabot PRs in one pass: `actions/checkout` 6.0.2→7.0.1, `actions/setup-go` 6.4.0→7.0.0, `actions/setup-python`→7.0.0, `docker/setup-buildx-action`→4.2.0, `golangci/golangci-lint-action`→9.3.0, `docker/metadata-action`→6.2.0, `docker/login-action`→4.4.0, `docker/build-push-action`→7.3.0, `docker/setup-qemu-action`→4.2.0, `sigstore/cosign-installer`→4.1.2. Closed 3 superseded PRs already covered by the main dep sweep.
+**Read [Upgrading to v0.17.0](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/upgrading.md#upgrading-to-v0170) first**, above all if you upgraded a cluster to Talos 1.14 or use Longhorn.
 
-### Developer experience
-- **Declarative dev-env via `jarvy.toml`.** New `jarvy.toml` at repo root declares the 15-tool dev toolchain (Go 1.26+, golangci-lint v2+, betterleaks, delve, docker, gh, git, make, kubectl, helm, k9s, stern, ripgrep, fd, jq, yq, lazydocker) mirroring `CLAUDE.md` § Prerequisites plus the ops CLIs release-testing.md soak windows actually use. `make dev-setup` / `dev-diff` / `dev-doctor` wrap the jarvy CLI. The Jarvy MCP server is registered so an assistant can drive `jarvy_wizard_plan` / `jarvy_validate_config` from a session.
+The additions are tested against a simulated TrueNAS and recorded responses. They have not been run on a real TrueNAS yet, and there was no release candidate. Try this release outside production first.
 
-### Build
-- **Go toolchain 1.26.3 → 1.26.5** and full `go get -u ./... && go mod tidy` sweep against the current module graph. This is a routine hygiene sweep — no forced CVE trigger, unlike the `v0.16.2` toolchain bump. Direct-dep highlights: `github.com/siderolabs/omni/client` v1.6.4 → v1.9.3, `github.com/cosi-project/runtime` v1.14.1 → v1.16.2, `github.com/grafana/pyroscope-go` v1.2.8 → v1.4.1, OpenTelemetry stable exporters v1.43.0 → v1.44.0, OTel log signals v0.19.0 → v0.20.0, `google.golang.org/grpc` v1.80.0 → v1.82.1, `go.uber.org/zap` v1.27.1 → v1.28.0, `golang.org/x/{crypto,net,sys,text,sync,term}` refreshed. Also picks up cleanups on the k8s side (`k8s.io/{api,apimachinery,client-go}` v0.35.x → v0.36.2, adds `k8s.io/cli-runtime`, `sigs.k8s.io/cli-utils`, and `sigs.k8s.io/kustomize/{api,kyaml}` — all transitively via `siderolabs/omni/client` v1.9.3; the provider does not import these packages directly). `github.com/gorilla/websocket` stays on the `v1.5.4-0.20250319...` pseudo-version because that is what `k8s.io/client-go` v0.36.2 pins — the go.mod line now carries an inline comment to that effect so a future maintainer does not "clean it up" to `v1.5.3` and break the transitive graph. Dropped `github.com/pkg/errors` from the transitive surface (unmaintained since 2021; upstream deps have all migrated to `errors.Join` / `%w`). All packages build, `go vet` clean, full `-race` test suite green.
-### Removed
-- **democratic-csi dropped from supported storage list (2026-06-03).**
-  Previously listed in `docs/storage.md` as an advanced option and
-  referenced from `docs/truenas-setup.md`, `docs/backup.md`,
-  `docs/getting-started.md`, `docs/index.md`, `README.md`, `AGENT.md`,
-  `CLAUDE.md`, `llms.txt`, `llms-full.txt`, and `schema.json`. Reason:
-  insufficient project movement and no active development — the team
-  will not test against it, will not ship rotation drain-modes that
-  target it, and will not accept issues that depend on it. The
-  supported set is now Longhorn (recommended default) and the
-  built-in NFS auto-storage flow. Operators currently running
-  democratic-csi can continue to do so at their own risk; no code
-  change in the provider blocks them.
-- **TrueNAS Setup guide trimmed.** Sections 3 (iSCSI for democratic-csi)
-  and 4 (SSH access for democratic-csi SSH mode) removed from
-  `docs/truenas-setup.md`. API key is now Section 3. Verification
-  checklist no longer asks operators to enable iSCSI / SSH services.
+### New
 
-### Added
-- **Node rotation (DARK LAUNCH — NOT RELEASED)** — new `node-rotation`
-  subcommand that watches MachineClass spec changes and rotates members
-  of the matching MachineSets one at a time so they boot against the new
-  spec. Supports both `in-place` (worker) and `surge` (worker +
-  control-plane) strategies. `in-place` is refused for control-plane to
-  protect etcd quorum. Surge advances a four-step state machine
-  (`idle → wait-up → wait-down → idle`) in a single MachineSet CAS per
-  step — annotation, phase, AND `MachineCount` land atomically so a
-  crash mid-step is unreachable rather than requiring the next tick to
-  abort-and-replan. Operator-edit drift detection still fires on
-  external MachineCount changes and aborts cleanly. Opt-in via
-  `node-rotation.omni/{enabled,role,strategy,min-healthy}` annotations
-  on the MachineClass. **Dark launch:** the subcommand refuses to
-  start unless `NODE_ROTATION_DARK_LAUNCH=true` is set; the reconciler
-  code ships in the binary so the autoscaler coupling is exercised in
-  CI and the state-machine invariants are locked in, but the feature is
-  not yet approved for production use. The gate will be removed when
-  the feature is promoted to experimental. New docs at
-  [docs/node-rotation.md](node-rotation.md).
-- **Autoscaler / node-rotation coupling** — the autoscaler subcommand
-  now reads the `node-rotation.omni/rotation-state` lock annotation on
-  MachineSets and pauses scaling (returns `min == max == current`) for
-  the affected node group while the lock is fresh. The lock is
-  refreshed every tick during a surge cycle, so the pause covers the
-  multi-minute boot window. New metric
-  `truenas.autoscaler.paused.for.rotation` (labeled
-  `cluster` + `machineset`). The autoscaler's
-  `IncreaseMachineCount` writer also re-checks the lock annotation
-  inside its CAS callback (`ErrRotationLockHeld`) to close the
-  Discover→write TOCTOU window — scaling can no longer land during a
-  surge cycle. The gRPC handler maps `ErrRotationLockHeld` to
-  `codes.FailedPrecondition` (with `result=deferred_rotation` on
-  `truenas_autoscaler_scaleup_requests`) so the Cluster Autoscaler
-  backs off and re-polls capacity later rather than retrying on a
-  tight loop and defeating the lock.
-- **Node rotation observability surface** — new histograms
-  `truenas.node_rotation.tick.duration` and
-  `truenas.node_rotation.surge.cycle.duration`, plus a
-  `role_mismatch_refused` counter. Decision logs gain a `tick_id`
-  correlation field so on-call can filter for one reconciler pass;
-  generation-change decisions carry the prior hash as
-  `previous_generation` instead of regex-parsing the reason string.
-  Surge aborts are categorized via a structured `abort_kind` label
-  (`count-drift-waitup`, `count-drift-waitdown`, `unknown-phase`).
-- **Node rotation health endpoint** — `/healthz` + `/readyz` on
-  `NODE_ROTATION_HEALTH_LISTEN_ADDR` (default `:8082`). Reports
-  unhealthy when no tick has completed in 3× the refresh interval —
-  catches wedged tick goroutines that the singleton lease alone would
-  not detect for five minutes.
+- **Static IP addresses.** `ip_pool`, `gateway` and `nameservers` give each machine an address from a range, also on additional NICs. The addresses are recorded in Omni and freed when a machine is deleted. See [Static IPs](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/static-ips.md).
+- **PCI and USB passthrough.** `pci_devices` and `usb_devices` attach devices of the host. With `pci_devices_per_machine`, several workers can share a list of GPUs and each one takes a free card. See [Passthrough](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/passthrough.md).
+- **TPM, CPU topology, pinning and disk I/O:** `tpm`, `cores`, `threads`, `cpuset`, `pin_vcpus`, `nodeset`, `disk_iotype`.
+- **The form in Omni offers what your host has:** pools, network interfaces, PCI and USB devices, and the valid extensions. Turn it off with `DYNAMIC_SCHEMA=false`.
+- **Node rotation is now experimental instead of hidden.** The `node-rotation` subcommand replaces the machines of a set one by one after you change its MachineClass. It only acts on classes you annotate. See [Node rotation](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/node-rotation.md).
+- **A second instance can wait for the first one to stop** with `PROVIDER_SINGLETON_STANDBY=true`. The Helm chart supports it with `singleton.standby` and `replicas`.
+
+### Fixed
+
+- **Machines never came up in clusters created with Talos 1.14 or newer.** The provider wrote kubelet settings in the old config format, which Talos rejects there. It now uses the format of the cluster. Clusters that were created with an older version and upgraded need `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY`.
+- **A VM whose setup was interrupted is created again.** Before, the next attempt started it as it was, possibly without its data disks or NICs.
+- **Deleting a machine that never finished provisioning also deletes its VM and zvols.**
+- **The cleanup no longer deletes ISOs that VMs still have in their CD-ROM drive.** After a restart of the provider it could, and those VMs did not start again.
+- **`GRACEFUL_SHUTDOWN_TIMEOUT=0` forces a VM off right away.** It waited 30 seconds.
+- **The extension list matches the Image Factory.** It had names that do not exist and lacked others, such as the current NVIDIA ones. Old names are still accepted.
+- **Node rotation removes the stale machine it chose.** It only lowered the machine count before, and Omni could remove the new machine instead. It also waits until a new node is ready, not only provisioned, and leaves locked machines and clusters alone.
+- **A MachineClass with invalid settings is reported before anything is downloaded.**
+- **`scripts/install-longhorn.sh` works on clusters created with Talos 1.14 or newer.**
 
 ### Changed
-- **Telemetry actually exports for `autoscaler` and `node-rotation`
-  subcommands.** Both subcommands now call `telemetry.Init` at
-  startup and wire the `otelzap` log-trace bridge, matching the
-  provisioner. Previously every `truenas.autoscaler.*` and
-  `truenas.node_rotation.*` sample was silently dropped because the
-  global MeterProvider was the no-op default.
-- **Subcommands enforce `PROVIDER_ID` against non-localhost Omni
-  endpoints** — same posture as the provisioner. Prevents
-  cross-tenant lease collisions and the `LeaseHeldError` identity
-  leak on shared SaaS Omni instances.
+
+- **Omni chooses the boot image** through its own Image Factory settings, so private factories work. ISOs are downloaded again once.
+- The Helm charts default to this release. They pointed at v0.13.0 and v0.15.5.
+- Images and charts are published under `ghcr.io/cefiro-labs`. The Go module path and the annotation names stay the same.
 
 ### Security
-- **CP role-mismatch refusal.** A MachineSet carrying
-  `LabelControlPlaneRole` whose MachineClass declares
-  `node-rotation.omni/role: worker` is now refused at discovery time
-  (previously: logged a warning and proceeded with worker defaults,
-  which would tear CP members down via in-place rotation with
-  `MinHealthy=1` and drop etcd below quorum). The escape hatch is
-  `NODE_ROTATION_TRUST_DECLARED_ROLE=true` for hand-crafted clusters.
-- **`AnnotationStrategy` typo fix.** The constant value was
-  `node-rotation.omni/strategyegy` (a typo introduced when the
-  feature was first scaffolded); operators following the docs would
-  silently fail to opt in because the parser looked at the typo'd
-  key. The constant now matches the documented
-  `node-rotation.omni/strategy` and a new
-  `annotation_keys_test.go` pins every key against its literal so a
-  future drift fails CI.
-- **`NODE_ROTATION_LOCK_TTL` is clamped to a 30-second floor.** An
-  operator typo like `1` (`time.ParseDuration` accepts as `1ns`)
-  would otherwise defeat the autoscaler-pause coupling — the lock
-  would read as expired on the very next autoscaler tick.
-- **Disabling the node-rotation singleton requires a double opt-out.**
-  Setting `NODE_ROTATION_SINGLETON_ENABLED=false` alone now refuses
-  to start; the operator must additionally set
-  `NODE_ROTATION_SINGLETON_FORCE_DISABLE=true` to acknowledge the
-  duplicate-write race they're consciously accepting.
-- **Defense-in-depth on `teardownRequest`.** The rotation engine
-  refetches a MachineRequest before destroying it and refuses when
-  the live `LabelInfraProviderID` or `LabelMachineRequestSet`
-  doesn't match the values Plan saw. Closes the small window where
-  an operator relabels a request between Plan and Execute.
 
-### Performance
-- **Per-tick allocation drag in the node-rotation reconciler removed.**
-  `MachineRequestStatus` lookups are now one `ListAll` per tick
-  scoped by provider label (was N+1 `StateGetByID` calls — at 30
-  requests on a 30-second cadence that was ~120 extra Omni
-  round-trips per minute). `ComputeGeneration` pools the encoder +
-  buffer via `sync.Pool` and `fmt.Sprintf("%d=%s", …)` in
-  `metaValuesToStringSlice` becomes `strconv.Itoa(...) + "=" + …`.
-  Parsing reads the annotation map directly via
-  `mc.Metadata().Annotations().Raw()` instead of a per-tick
-  shallow copy.
-- **Tick jitter.** A randomized per-process offset (±10% of the
-  configured interval) scatters tick boundaries so multiple
-  reconcilers deployed across clusters don't hit Omni at identical
-  instants.
+- Go 1.27.5 and `golang.org/x/net` v0.64.0. `govulncheck` reports no known vulnerabilities.
+- The release workflow checks tag signatures once `.github/allowed_signers` lists a key. The list is empty in this fork, so the tag of this release is not checked. Images and binaries are signed with cosign as before.
 
-### Maintainability
-- **`engine.go` split.** Action constants and `Decision` live in
-  `actions.go`, the plan switch lives in `plan.go`, the execute
-  dispatch + write helpers stay in `engine.go`. Pure file split —
-  no exported surface change.
+### From the original project
 
-### Testing
-- New golden-hash test pins
-  `ComputeGeneration` byte-for-byte against three canonical inputs;
-  encoder regressions now fail loudly instead of silently rehashing
-  every Machine in production. New reconciler-level tests cover the
-  tick metrics fan-out, the role-mismatch matrix (5 cases),
-  `MinHealthy=0`, the in-place-no-lock-refresh contract, multi-stale
-  chained surge cycles, and the wait-down operator-edit drift
-  branch. New autoscaler-side tests pin the
-  `ErrRotationLockHeld` TOCTOU closure and the lock-expired
-  scale-through case. `go test -race ./...` clean.
+Work by Bear Binary that was not part of a release yet:
+
+- **The WebSocket client no longer panics when it is closed during a call.** Found and fixed by Emil Larsson ([@emil-jacero](https://github.com/emil-jacero)). Closing no longer waits for a running reconnect, calls that fail together reconnect once, and calls that lose their connection are always retried.
+- **The crash-loop alert fires.** It looked for a metric that does not exist. There is also a new alert for reconnect storms.
+- **The autoscaler pauses while a set is being rotated**, and the `autoscaler` and `node-rotation` subcommands export their telemetry.
+- **Subcommands require `PROVIDER_ID`** when Omni is not on localhost, like the provider itself.
+- **democratic-csi is no longer a supported storage option.** Longhorn is the recommended one.
+- The development tools can be installed with `make dev-setup`.
+
+### Build
+
+- `siderolabs/omni/client` v1.14.1, `siderolabs/talos/pkg/machinery` v1.15.0-beta.1, `cosi-project/runtime` v1.17.1, OpenTelemetry v1.48.0 and current versions of the remaining modules.
+- CI accepts recorded TrueNAS responses up to 400 days old instead of 180, because this fork has no TrueNAS to record new ones. The ones in the repository are from April 2026.
 
 ## [v0.16.2] — 2026-05-23 — Two-batch SAST hardening sweep + Go toolchain bump
 
@@ -828,6 +718,7 @@ helm install longhorn longhorn/longhorn -n longhorn-system --create-namespace \
 - ISO caching with SHA-256 deduplication
 - 36 unit tests + 10 integration tests
 
+[v0.17.0]: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/tag/v0.17.0
 [v0.16.2]: https://github.com/bearbinary/omni-infra-provider-truenas/releases/tag/v0.16.2
 [v0.16.1]: https://github.com/bearbinary/omni-infra-provider-truenas/releases/tag/v0.16.1
 [v0.16.0]: https://github.com/bearbinary/omni-infra-provider-truenas/releases/tag/v0.16.0

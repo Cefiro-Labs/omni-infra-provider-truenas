@@ -75,7 +75,7 @@ Best for: Running directly on the TrueNAS host via the built-in Apps UI.
 ```yaml
 services:
   omni-infra-provider-truenas:
-    image: ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+    image: ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
     restart: unless-stopped
     network_mode: host
     environment:
@@ -91,7 +91,7 @@ services:
 **Step 3:** Replace the placeholder values:
 - `OMNI_ENDPOINT`: Their Omni URL (e.g., `https://omni.example.com`)
 - `OMNI_SERVICE_ACCOUNT_KEY`: The key from the service account creation step
-- `TRUENAS_API_KEY`: Create a dedicated non-root user (e.g. `omni-provider`) with the scoped role set — VM_READ, VM_WRITE, VM_DEVICE_READ, VM_DEVICE_WRITE, DATASET_READ, DATASET_WRITE, DATASET_DELETE, POOL_READ, DISK_READ, NETWORK_INTERFACE_READ, FILESYSTEM_ATTRS_READ, FILESYSTEM_DATA_WRITE, READONLY_ADMIN. Do NOT use the root user's key. See docs/truenas-setup.md#5-api-key.
+- `TRUENAS_API_KEY`: Create a dedicated non-root user (e.g. `omni-provider`) with the scoped role set — VM_READ, VM_WRITE, VM_DEVICE_READ, VM_DEVICE_WRITE, DATASET_READ, DATASET_WRITE, DATASET_DELETE, POOL_READ, DISK_READ, NETWORK_INTERFACE_READ, FILESYSTEM_ATTRS_READ, FILESYSTEM_DATA_WRITE, READONLY_ADMIN. Do NOT use the root user's key. See docs/truenas-setup.md#3-api-key.
 - `DEFAULT_POOL`: Their ZFS pool name (e.g., `default`, `tank`)
 - `DEFAULT_NETWORK_INTERFACE`: Their network interface (e.g., `br0`, `vlan100`)
 
@@ -191,7 +191,7 @@ spec:
     configpatch: |
       cpus: 2
       memory: 2048
-      disk_size: 10
+      disk_size: 20
 EOF
 ```
 
@@ -211,7 +211,7 @@ Minimal resources — runs etcd + Kubernetes API server, no container workloads:
 ```yaml
 cpus: 2
 memory: 2048
-disk_size: 10
+disk_size: 20
 ```
 
 ### Worker Nodes
@@ -278,7 +278,7 @@ Upstream reference: https://docs.siderolabs.com/kubernetes-guides/monitoring-and
 | `OMNI_ENDPOINT` | Yes | — | Omni instance URL |
 | `OMNI_SERVICE_ACCOUNT_KEY` | Yes | — | Omni infra provider service account key |
 | `TRUENAS_HOST` | **Yes** | — | TrueNAS hostname or IP (use `localhost` when running the container on the TrueNAS host itself) |
-| `TRUENAS_API_KEY` | **Yes** | — | TrueNAS API key from a dedicated non-root user with scoped roles — see docs/truenas-setup.md#5-api-key |
+| `TRUENAS_API_KEY` | **Yes** | — | TrueNAS API key from a dedicated non-root user with scoped roles — see docs/truenas-setup.md#3-api-key |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | No | `false` | Skip TLS verification (recommended `true` for `localhost`) |
 | `PROVIDER_ID` | No | `truenas` | Provider ID registered with Omni |
 | `PROVIDER_NAME` | No | `TrueNAS` | Display name in Omni UI |

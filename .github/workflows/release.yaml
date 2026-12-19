@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# The recorded TrueNAS responses (cassettes) in this repo are older than the
+# 180 days that internal/testutil accepts by default, and the fork has no
+# TrueNAS to record them again. Raised here, in the open, instead of in the
+# test: once the age passes this limit the build fails and somebody has to run
+# `make test-record` against a real host.
+env:
+  CASSETTE_MAX_AGE_DAYS: "400"
+
 jobs:
   # Gate release on tests passing. `go test` compiles the packages, so a
   # separate `make build` step would duplicate compilation — skip it.
@@ -18,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -63,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -79,7 +87,7 @@ jobs:
           go build -ldflags="$LDFLAGS" -o "$OUT" ./cmd/omni-infra-provider-truenas
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.goos }}-${{ matrix.goarch }}
           path: _out/omni-infra-provider-truenas-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -134,16 +142,25 @@ jobs:
         run: |
           git config gpg.ssh.allowedSignersFile "${GITHUB_WORKSPACE}/.github/allowed_signers"
 
-      # Require tags to be GPG/SSH signed. Without this, anyone with push
-      # access to a tag namespace can publish a "v*" release through this
-      # workflow. Enable required_signatures on the repo ruleset AND the
-      # workflow check — belt and braces. (supply-chain M14)
+      # Require tags to be GPG/SSH signed, as soon as .github/allowed_signers
+      # lists a key. Without this, anyone with push access to a tag namespace
+      # can publish a "v*" release through this workflow. Enable
+      # required_signatures on the repo ruleset AND the workflow check — belt
+      # and braces. (supply-chain M14)
+      #
+      # This fork starts without a signing key, so the list is empty and the
+      # gate only warns. The image and the binaries are signed with cosign in
+      # either case, which ties them to this workflow and tag.
       # The verify gate is the final guard against poisoned-tag releases —
       # its $TAG comes from the job-level env (see SAFETY CONTRACT) so the
       # untrusted github.ref_name is never inlined into this script.
       - name: Verify tag is signed
         run: |
           set -euo pipefail
+          if ! grep -qE '^[[:space:]]*[^#[:space:]]' .github/allowed_signers; then
+            echo "::warning::.github/allowed_signers has no entries, the signature of tag ${TAG} was not checked."
+            exit 0
+          fi
           if ! git tag --verify "${TAG}" 2>&1; then
             echo "::error::Tag ${TAG} is not signed or the signature did not verify. Re-tag with 'git tag -s ${TAG}' from a trusted signing key."
             exit 1
@@ -164,6 +181,16 @@ jobs:
       - name: Set version from tag
         id: version
         run: echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      # Container registries only accept lowercase names, while
+      # github.repository keeps the capitals of the organization. Use $IMAGE
+      # for everything on ghcr.io and $REPO only for github.com links.
+      - name: Set image name
+        id: image
+        run: |
+          IMAGE="ghcr.io/${REPO,,}"
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+          echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
 
       # Pre-release detection. Semver pre-release tags (vX.Y.Z-rc.N,
       # vX.Y.Z-beta.N, vX.Y.Z-alpha.N) carry a `-` after the version core.
@@ -272,7 +299,7 @@ jobs:
           cat RELEASE_NOTES.md
 
       - name: Download all binary artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: _out
           pattern: binary-*
@@ -293,7 +320,7 @@ jobs:
       # --- Supply Chain Security (before release creation) ---
 
       - name: Log in to GHCR
-        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -305,16 +332,16 @@ jobs:
       # "exec format error". setup-buildx alone handles buildx builds but
       # not plain docker run.
       - name: Set up QEMU (for multi-arch smoke test)
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ steps.image.outputs.name }}
           # Tag rules:
           #
           # 1. Exact git ref (`v0.16.0`, `v0.16.1-rc.4`) — published
@@ -356,7 +383,7 @@ jobs:
       # broken image never reaches users. BuildKit cache (type=gha) makes
       # the second multi-arch build a near-no-op for the native-arch layer.
       - name: Build image locally for smoke test
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
@@ -373,9 +400,9 @@ jobs:
       - name: Smoke test local image (binary is executable)
         run: |
           set -euo pipefail
-          IMAGE="smoke-test:${TAG}"
-          echo "Running --version inside ${IMAGE}..."
-          OUTPUT=$(docker run --rm "${IMAGE}" --version 2>&1)
+          LOCAL_IMAGE="smoke-test:${TAG}"
+          echo "Running --version inside ${LOCAL_IMAGE}..."
+          OUTPUT=$(docker run --rm "${LOCAL_IMAGE}" --version 2>&1)
           echo "stdout: ${OUTPUT}"
           if [ -z "${OUTPUT}" ]; then
             echo "::error::Smoke test failed: --version produced no output. Binary is likely missing the execute bit or crashed on startup."
@@ -403,9 +430,9 @@ jobs:
       - name: Verify image and Dockerfile invariants
         run: |
           set -euo pipefail
-          IMAGE="smoke-test:${TAG}"
+          LOCAL_IMAGE="smoke-test:${TAG}"
 
-          USER_GID=$(docker inspect "${IMAGE}" --format '{{.Config.User}}')
+          USER_GID=$(docker inspect "${LOCAL_IMAGE}" --format '{{.Config.User}}')
           if [ "${USER_GID}" != "65534:65534" ]; then
             echo "::error::Container runs as ${USER_GID}, expected 65534:65534 (TrueNAS nobody alignment, set in v0.14.5)."
             echo "::error::If you intentionally changed this, update the test and the v0.14.5 CHANGELOG entry."
@@ -429,7 +456,7 @@ jobs:
       # Only reached if the smoke test + invariant checks passed. Multi-arch build pushed to GHCR.
       - name: Build and push Docker image
         id: docker-push
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
@@ -470,7 +497,7 @@ jobs:
           # produced `manifest unknown` on the v0.16.1-rc.1 attempt because
           # the pulled tag never existed. The parsed version is always
           # what's pushed, so it always exists.
-          TAGGED="ghcr.io/${REPO}:${META_VERSION}"
+          TAGGED="${IMAGE}:${META_VERSION}"
           for platform in linux/amd64 linux/arm64; do
             echo "--- smoke test ${platform}"
             # Pre-pull silently so 'docker run' stderr (cache-miss progress)
@@ -485,7 +512,7 @@ jobs:
           done
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign Docker image
         env:
@@ -501,15 +528,15 @@ jobs:
           # redundant for keyless signing in GHA. Pre-cosign-2.5 builds
           # accepted both; v0.16.1-rc.2 was the first run after the upgrade
           # and surfaced the regression.
-          cosign sign --yes "ghcr.io/${REPO}@${DIGEST}"
+          cosign sign --yes "${IMAGE}@${DIGEST}"
 
       - name: Generate SBOM
         # anchore/sbom-action's @v0 channel is deliberately unstable per their
         # README. Pin by commit SHA so a tag-move doesn't inject a compromised
         # action into the release flow (supply-chain M16).
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ghcr.io/${{ github.repository }}@${{ steps.docker-push.outputs.digest }}
+          image: ${{ steps.image.outputs.name }}@${{ steps.docker-push.outputs.digest }}
           artifact-name: sbom-${{ steps.version.outputs.tag }}.spdx.json
           output-file: _out/sbom.spdx.json
 
@@ -521,7 +548,7 @@ jobs:
           cosign attest --yes \
             --predicate _out/sbom.spdx.json \
             --type spdxjson \
-            "ghcr.io/${REPO}@${DIGEST}"
+            "${IMAGE}@${DIGEST}"
 
       - name: Sign release binaries
         run: |

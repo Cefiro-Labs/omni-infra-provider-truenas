@@ -1,15 +1,15 @@
 site_name: omni-infra-provider-truenas
-site_url: https://bearbinary.github.io/omni-infra-provider-truenas/
+site_url: https://cefiro-labs.github.io/omni-infra-provider-truenas/
 site_description: >-
   TrueNAS SCALE infrastructure provider for Sidero Omni — automatically
   provisions and manages Talos Linux VMs via JSON-RPC 2.0. Run Kubernetes
   on your NAS with ZFS-backed storage and zero-touch VM lifecycle.
-site_author: Bear Binary
-repo_url: https://github.com/bearbinary/omni-infra-provider-truenas
-repo_name: bearbinary/omni-infra-provider-truenas
+site_author: Cefiro Labs, based on the work of Bear Binary
+repo_url: https://github.com/Cefiro-Labs/omni-infra-provider-truenas
+repo_name: Cefiro-Labs/omni-infra-provider-truenas
 edit_uri: edit/main/docs/
 
-copyright: Copyright &copy; 2024-2026 Bear Binary — MIT License
+copyright: Copyright &copy; 2024-2026 Bear Binary and contributors — MIT License
 
 # Marketing workspace lives under docs/content/ for version control + colocation
 # with the project. It is NOT part of the public documentation site.
@@ -75,7 +75,7 @@ markdown_extensions:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/bearbinary/omni-infra-provider-truenas
+      link: https://github.com/Cefiro-Labs/omni-infra-provider-truenas
 
 extra_css: []
 
@@ -86,14 +86,19 @@ nav:
       - Quick Start: quickstart.md
       - TrueNAS Setup: truenas-setup.md
       - Networking: networking.md
+      - Static IPs: static-ips.md
+      - Multiple Networks: multihoming.md
       - Storage: storage.md
       - CNI: cni.md
+      - PCI and USB Passthrough: passthrough.md
   - Architecture: architecture.md
   - Operations:
       - Upgrading: upgrading.md
       - Sizing Control Planes: sizing.md
       - Security Hardening: hardening.md
       - Backup & Recovery: backup.md
+      - Autoscaler (experimental): autoscaler.md
+      - Node Rotation (experimental): node-rotation.md
       - Troubleshooting: troubleshooting.md
       - Testing: testing.md
   - Reference:

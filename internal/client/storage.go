@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strings"
 )
 
 const (
@@ -258,6 +260,12 @@ type ManagedZvol struct {
 // Searches across all pools and dataset prefixes.
 // Filters to VOLUME type server-side to avoid fetching every FILESYSTEM dataset on the NAS.
 func (c *Client) ListManagedZvols(ctx context.Context) ([]ManagedZvol, error) {
+	return c.listManaged(ctx, []any{[]any{"type", "=", "VOLUME"}})
+}
+
+// listManaged returns the datasets matching the filters that are tagged as
+// managed by the provider.
+func (c *Client) listManaged(ctx context.Context, filters []any) ([]ManagedZvol, error) {
 	var datasets []struct {
 		ID             string `json:"id"`
 		UserProperties map[string]struct {
@@ -266,7 +274,7 @@ func (c *Client) ListManagedZvols(ctx context.Context) ([]ManagedZvol, error) {
 	}
 
 	if err := c.call(ctx, methodPoolDatasetQuery, []any{
-		[]any{[]any{"type", "=", "VOLUME"}},
+		filters,
 		map[string]any{"extra": map[string]any{"retrieve_user_props": true}},
 	}, &datasets); err != nil {
 		return nil, fmt.Errorf("pool.dataset.query failed: %w", err)
@@ -292,6 +300,41 @@ func (c *Client) ListManagedZvols(ctx context.Context) ([]ManagedZvol, error) {
 	}
 
 	return result, nil
+}
+
+// SeedDatasetSuffix ends the name of the datasets that hold the static network
+// settings of one VM.
+const SeedDatasetSuffix = "-omni-seed"
+
+// EnsureManagedDataset creates a filesystem dataset tagged as belonging to a
+// machine request, if it does not exist yet.
+func (c *Client) EnsureManagedDataset(ctx context.Context, name, requestID string) error {
+	_, err := c.CreateDataset(ctx, CreateDatasetRequest{
+		Name:           name,
+		Type:           "FILESYSTEM",
+		UserProperties: OmniManagedProperties(requestID),
+	})
+	if err != nil && !IsAlreadyExists(err) {
+		return err
+	}
+
+	return nil
+}
+
+// ListManagedSeeds returns the datasets that hold static network settings, with
+// the request IDs they belong to.
+func (c *Client) ListManagedSeeds(ctx context.Context) ([]ManagedZvol, error) {
+	seeds, err := c.listManaged(ctx, []any{
+		[]any{"type", "=", "FILESYSTEM"},
+		[]any{"id", "$", SeedDatasetSuffix},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(seeds, func(seed ManagedZvol) bool {
+		return !strings.HasSuffix(seed.Path, SeedDatasetSuffix)
+	}), nil
 }
 
 // DeleteDataset deletes a dataset or zvol by path.

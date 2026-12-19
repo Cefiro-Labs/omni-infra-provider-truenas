@@ -198,6 +198,18 @@ For the full hardening story (key rotation, network isolation, secret storage, T
 
 ---
 
+## 4. PCI Passthrough (Optional)
+
+Only needed to give VMs a GPU or another PCI device of the host.
+
+1. In the firmware of the host, enable **VT-d** (Intel) or **AMD-Vi / IOMMU** (AMD) and reboot.
+2. Check it in the TrueNAS shell: `midclt call vm.device.iommu_enabled` must print `True`.
+3. For a GPU: **System > Advanced Settings > Isolated GPU Device(s) > Configure**, select the card and save. TrueNAS itself cannot use it anymore after that.
+
+Then see [PCI and USB passthrough](passthrough.md).
+
+---
+
 ## Verification Checklist
 
 Before deploying the provider, verify everything is set up:
@@ -209,7 +221,7 @@ Before deploying the provider, verify everything is set up:
 | Network bridge | **Network > Interfaces** | Bridge has an IP, VMs can reach it |
 | NFS service | **System > Services** | Running, auto-start enabled |
 | NFS share | **Shares > NFS** | Share visible, path correct |
-| API key (if remote) | **Credentials > API Keys** | Key created and saved |
+| API key | **Credentials > API Keys** | Key created and saved |
 
 Once everything checks out, proceed to [install the provider](getting-started.md#step-3-install-the-provider).
 

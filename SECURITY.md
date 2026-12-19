@@ -14,7 +14,7 @@ We recommend always running the latest release.
 
 **Do not open a public issue for security vulnerabilities.**
 
-Instead, please report security issues by emailing the maintainers directly or using [GitHub's private vulnerability reporting](https://github.com/bearbinary/omni-infra-provider-truenas/security/advisories/new).
+Instead, please report it through [GitHub's private vulnerability reporting](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/security/advisories/new).
 
 Include:
 - Description of the vulnerability
@@ -22,7 +22,7 @@ Include:
 - Potential impact
 - Suggested fix (if any)
 
-We will acknowledge receipt within 48 hours and aim to provide a fix or mitigation within 7 days for critical issues.
+If the problem is also in the [original project](https://github.com/bearbinary/omni-infra-provider-truenas), please report it there as well, or say that we should.
 
 ## Scope
 

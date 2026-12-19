@@ -100,14 +100,13 @@ Each entry in `additional_nics[]` supports these fields:
 | `type` | string | `VIRTIO` | NIC model (`VIRTIO` or `E1000`) |
 | `mtu` | integer | host default | 576–9216, e.g. `9000` for jumbo frames |
 | `dhcp` | boolean | `true` | Run DHCPv4 on this NIC; set `false` to attach without autoconfig |
+| `ip_pool` | string | — | Give the NIC a static address from this range instead of DHCP (v0.17.0+) |
 
-> **No static addresses or gateway fields — by design.** A MachineClass is
-> shared across every worker in a MachineSet, so any static IP placed here
-> would be claimed by N workers simultaneously and collide. The sanctioned
-> way to pin a worker to a known IP is a **DHCP reservation on the upstream
-> router**, keyed off the NIC's deterministic MAC (which the provider logs
-> at VM creation). Reservations survive reprovision because the MAC is
-> derived from the machine request ID.
+> **There is no field for a single static address.** A MachineClass is shared
+> across every worker in a MachineSet, so all of them would claim the same IP.
+> Use `ip_pool`, which hands out one address per machine, or a DHCP reservation
+> on the router keyed off the NIC's MAC. The additional NICs never get a
+> default route: that stays on the primary one.
 
 ### DHCP on a second segment (the golden path)
 
@@ -116,6 +115,16 @@ additional_nics:
   - network_interface: vlan200
     # dhcp defaults to true; DHCPv4 lease picked up on vlan200
 ```
+
+### Static addresses on a second segment
+
+```yaml
+additional_nics:
+  - network_interface: vlan200
+    ip_pool: "10.0.200.50-10.0.200.99/24"
+```
+
+See [Static IP addresses](static-ips.md).
 
 ### Jumbo-frame storage network
 

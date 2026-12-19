@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`omni-infra-provider-truenas` is a TrueNAS SCALE infrastructure provider for the Sidero Labs Omni platform, developed by Bear Binary. Licensed under MIT. It manages Talos Linux VMs on TrueNAS SCALE via the JSON-RPC 2.0 API.
+`omni-infra-provider-truenas` is a TrueNAS SCALE infrastructure provider for the Sidero Labs Omni platform, a fork by Cefiro Labs of the [project by Bear Binary](https://github.com/bearbinary/omni-infra-provider-truenas). Licensed under MIT. The Go module path is still `github.com/bearbinary/omni-infra-provider-truenas`, so that changes can be exchanged with upstream. It manages Talos Linux VMs on TrueNAS SCALE via the JSON-RPC 2.0 API.
 
 **Requires TrueNAS SCALE 25.04+ (Fangtooth).** The legacy REST v2.0 API is NOT supported.
 
 ## Prerequisites
 
-- **Go 1.26+**
+- **Go 1.27.5+**
 - **golangci-lint v2+** — must be built with the same major Go version. If you see `unsupported version` errors from the linter, upgrade: `brew upgrade golangci-lint`
 - **betterleaks** — secret scanner, runs as a pre-push git hook and in CI. Install: `brew install betterleaks`. Config: `.betterleaks.toml`, baseline: `.betterleaks-baseline.json`
 
@@ -20,7 +20,7 @@ Fastest path to a working env: `make dev-setup` (drives [jarvy](https://jarvy.de
 
 ```bash
 make build            # Build binary to _out/
-make test             # Run all unit tests
+make test             # Run all unit tests (needs CASSETTE_MAX_AGE_DAYS=400, see docs/testing.md)
 make test-v           # Verbose tests
 make test-integration # Integration tests (requires TRUENAS_TEST_HOST + TRUENAS_TEST_API_KEY)
 make lint             # Run golangci-lint (requires v2+)
@@ -34,7 +34,7 @@ Uses the standard Omni VM provider pattern with `infra.NewProvider()` + `provisi
 
 - **Entry point**: `cmd/omni-infra-provider-truenas/main.go` — env var config, builds the Omni client, acquires the singleton lease, registers via `infra.NewProvider()` with health check
 - **TrueNAS JSON-RPC client**: `internal/client/` — WebSocket transport with API key auth. VM CRUD, device attachment, storage operations via JSON-RPC 2.0 methods. TrueNAS 25.10 removed implicit Unix socket auth, so WebSocket is the only supported transport.
-- **Provisioner**: `internal/provisioner/` — 4 provision steps (`createSchematic`, `uploadISO`, `createVM`, `healthCheck`) + `Deprovision()`
+- **Provisioner**: `internal/provisioner/` — 5 provision steps (`createSchematic`, `uploadISO`, `allocateIPs`, `createVM`, `healthCheck`) + `Deprovision()`
 - **Singleton lease**: `internal/singleton/` — distributed lease on `infra.ProviderStatus` annotations. Prevents two processes with the same `PROVIDER_ID` from racing on provisioning. Fail-fast on conflict; stale-heartbeat takeover after `PROVIDER_SINGLETON_STALE_AFTER` (default 45s). SDK has no built-in leader election — we must do this ourselves.
 - **COSI resources**: `internal/resources/machine.go` — Machine typed resource backed by protobuf `api/specs/specs.proto`
 - **Provider metadata**: `internal/resources/meta/meta.go` — `ProviderID = "truenas"`
@@ -50,8 +50,9 @@ WebSocket (`wss://<host>/websocket`) — JSON-RPC 2.0 with API key auth. Require
 ### Provision flow
 1. `createSchematic` — Generate Talos image factory schematic with qemu-guest-agent extension
 2. `uploadISO` — Download Talos nocloud ISO from Image Factory, upload to TrueNAS (SHA-256 dedup via singleflight)
-3. `createVM` — Create zvol, VM, attach CDROM+DISK+NIC, start VM, poll for RUNNING
-4. `healthCheck` — Verify VM still exists on TrueNAS; reset state for re-provision if deleted externally.
+3. `allocateIPs` — Reserve a static address from each `ip_pool` and store it on the Machine resource. A step of its own because Omni only stores the resource when a step ends
+4. `createVM` — Create zvol, VM, attach CDROM+DISK+NIC and host devices, emit config patches, start VM, poll for RUNNING
+5. `healthCheck` — Verify VM still exists on TrueNAS; reset state for re-provision if deleted externally.
 
 ### Configuration
 All via environment variables (`.env` file loaded automatically). Key ones: `OMNI_ENDPOINT`, `OMNI_SERVICE_ACCOUNT_KEY`, `TRUENAS_HOST` (remote only), `TRUENAS_API_KEY` (remote only), `DEFAULT_POOL`, `DEFAULT_NETWORK_INTERFACE`. See `.env.example`.
@@ -60,7 +61,7 @@ All via environment variables (`.env` file loaded automatically). Key ones: `OMN
 
 - **`README.md`** — Project overview, badges, quick start, configuration reference, usage guide
 - **`AGENT.md`** — Step-by-step setup guide designed for AI assistants to walk users through deployment
-- **`CONTRIBUTING.md`** — Issues-only contribution model (no PRs accepted)
+- **`CONTRIBUTING.md`** — How to contribute
 - **`SECURITY.md`** — Vulnerability disclosure policy
 - **`CHANGELOG.md`** — Curated release history (v0.1.0 through current)
 - **`llms.txt`** — Structured plaintext for AI/LLM discoverability
@@ -71,6 +72,9 @@ All via environment variables (`.env` file loaded automatically). Key ones: `OMN
 - **`docs/sizing.md`** — Control plane sizing guide: triggers (apiserver p99, etcd slow fsync, OOM, kubectl top pressure), sizing table by cluster scale, HA resize via MachineSet rolling, single-CP in-place on TrueNAS, ZFS/SLOG considerations for etcd.
 - **`docs/cni.md`** — CNI selection guide: Flannel (default), Cilium, Calico with Talos-specific setup steps
 - **`docs/networking.md`** — Networking guide: bridges, DHCP reservations, MetalLB, VIP, UniFi/pfSense/OPNsense/Mikrotik setup
+- **`docs/static-ips.md`** — Static addresses from a pool
+- **`docs/passthrough.md`** — GPU, PCI and USB passthrough
+- **`docs/node-rotation.md`** — Experimental `node-rotation` subcommand
 - **`docs/backlog.md`** — Feature roadmap and backlog items
 - **`docs/getting-started.md`** — Beginner tutorial: NAS to running Kubernetes cluster, no prior experience needed
 - **`docs/upgrading.md`** — Version upgrade guide and breaking changes
@@ -93,9 +97,12 @@ The workflow detects the tag shape and adapts:
   in a real deployment before promotion to stable — patch releases alone are no longer
   safe for first-touch fixes now that the system is live.
 
-Both paths require: signed tag (`git tag -s`), a matching `## [vX.Y.Z…]` entry in
+Both paths require: a tag (signed with `git tag -s` once `.github/allowed_signers` lists a key; the workflow only enforces it then), a matching `## [vX.Y.Z…]` entry in
 `CHANGELOG.md` (the workflow extracts release notes from it via awk), and explicit
 per-version push authorization from the user.
+
+The following applies to the **original project**. This fork is not in the
+TrueNAS apps catalog.
 
 **Provider is on the TrueNAS apps community train** (`truenas/apps` →
 `ix-dev/community/omni-infra-provider-truenas/`). A bad stable release lands in
@@ -115,4 +122,4 @@ process exists to prevent.
 
 ## Contribution Model
 
-This project uses an issues-only contribution model. No pull requests are accepted. Contributors open issues describing what they want, and can optionally prototype in a fork. The team handles merges.
+Pull requests against `main`. Problems that also exist upstream are best reported there. See `CONTRIBUTING.md`.

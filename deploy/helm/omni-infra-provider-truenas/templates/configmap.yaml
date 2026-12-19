@@ -22,4 +22,9 @@ data:
   PROVIDER_SINGLETON_ENABLED: {{ .enabled | quote }}
   PROVIDER_SINGLETON_REFRESH_INTERVAL: {{ .refreshInterval | quote }}
   PROVIDER_SINGLETON_STALE_AFTER: {{ .staleAfter | quote }}
+  PROVIDER_SINGLETON_STANDBY: {{ .standby | quote }}
+  {{- end }}
+  {{- with .Values.dynamicSchema }}
+  DYNAMIC_SCHEMA: {{ .enabled | quote }}
+  DYNAMIC_SCHEMA_REFRESH_INTERVAL: {{ .refreshInterval | quote }}
   {{- end }}

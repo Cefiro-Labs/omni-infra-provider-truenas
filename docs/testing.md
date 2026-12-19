@@ -19,6 +19,15 @@ This document covers how to test the Omni TrueNAS infrastructure provider at eve
 
 Cassette-replay integration tests in CI cover the JSON-RPC surface against recorded TrueNAS responses, so schema drift is still caught without real hardware.
 
+Recorded responses that are older than 180 days fail the tests, as a reminder to
+record them again with `make test-record`. The ones in this fork are older,
+because it has no TrueNAS to record against. CI therefore sets
+`CASSETTE_MAX_AGE_DAYS=400`, and you need the same locally:
+
+```bash
+CASSETTE_MAX_AGE_DAYS=400 make test
+```
+
 ---
 
 ## Unit Tests
@@ -173,7 +182,7 @@ docker run -d --network=host \
   -e TRUENAS_API_KEY="<key>" \
   -e DEFAULT_POOL="tank" \
   -e DEFAULT_NETWORK_INTERFACE="br0" \
-  ghcr.io/bearbinary/omni-infra-provider-truenas:latest
+  ghcr.io/cefiro-labs/omni-infra-provider-truenas:latest
 ```
 
 Or via Docker Compose on TrueNAS: paste `deploy/docker-compose.yaml` into Apps > Install via YAML.

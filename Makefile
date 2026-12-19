@@ -1,5 +1,5 @@
 BINARY := omni-infra-provider-truenas
-IMAGE := ghcr.io/bearbinary/$(BINARY)
+IMAGE := ghcr.io/cefiro-labs/$(BINARY)
 TAG ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 .PHONY: build test test-v test-integration test-e2e test-record test-stress lint lint-concurrency lint-helm scan setup-hooks image clean dev-setup dev-doctor dev-diff
