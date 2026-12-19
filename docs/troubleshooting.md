@@ -135,6 +135,14 @@ cluster was created with`, or nothing if the Operator key is missing. Set
 `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY` and replace the machine. See
 [Talos 1.14 and the Operator key](upgrading.md#talos-114-and-the-operator-key).
 
+### "cannot construct !!float `.nan` into int"
+
+A number was left blank in the MachineClass form. v0.16.2 and older do not accept
+that, and neither does the first image of v0.17.0, which was replaced on the day
+of its release. Pull the v0.17.0 image again, or enter `0` in the optional
+numbers: `cores`, `threads`, `min_memory`, `storage_disk_size` and
+`pci_devices_per_machine`.
+
 ### "ip_pool … has no free addresses left"
 
 Every address of the range belongs to a machine. Enlarge the range in the

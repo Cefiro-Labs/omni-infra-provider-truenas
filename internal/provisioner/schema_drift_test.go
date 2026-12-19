@@ -12,21 +12,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// schemaProperties parses schema.json and returns the top-level property names.
-func schemaProperties(t *testing.T) map[string]any {
+// readSchema parses schema.json.
+func readSchema(t *testing.T) map[string]any {
 	t.Helper()
 
 	data, err := os.ReadFile("../../cmd/omni-infra-provider-truenas/data/schema.json")
 	require.NoError(t, err, "schema.json should be readable")
 
-	var schema struct {
-		Properties map[string]any `json:"properties"`
-	}
+	var schema map[string]any
 
 	require.NoError(t, json.Unmarshal(data, &schema))
-	require.NotEmpty(t, schema.Properties, "schema.json should have properties")
 
-	return schema.Properties
+	return schema
+}
+
+// schemaProperties returns the top-level properties of schema.json.
+func schemaProperties(t *testing.T) map[string]any {
+	t.Helper()
+
+	properties, _ := readSchema(t)["properties"].(map[string]any)
+	require.NotEmpty(t, properties, "schema.json should have properties")
+
+	return properties
 }
 
 // nestedSchemaProperties parses the "items.properties" of an array property in schema.json.
@@ -182,10 +189,10 @@ func TestSchemaDrift_AdditionalNICsFieldTypes(t *testing.T) {
 	schemaProps := schemaProperties(t)
 	itemProps := nestedSchemaProperties(t, schemaProps, "additional_nics")
 
-	expected := map[string]string{
+	expected := map[string]any{
 		"network_interface": "string",
 		"type":              "string",
-		"mtu":               "integer",
+		"mtu":               []any{"integer", "null"},
 		"dhcp":              "boolean",
 	}
 
@@ -193,9 +200,9 @@ func TestSchemaDrift_AdditionalNICsFieldTypes(t *testing.T) {
 		prop, ok := itemProps[field].(map[string]any)
 		require.Truef(t, ok, "additional_nics item property %q is missing or not an object", field)
 
-		gotType, _ := prop["type"].(string)
+		gotType := prop["type"]
 		assert.Equalf(t, wantType, gotType,
-			"additional_nics item property %q: schema type drifted (want %q, got %q). Schema.json type drift is a silent break — existing MachineClass YAML that worked before would now fail JSON-schema validation.",
+			"additional_nics item property %q: schema type drifted (want %v, got %v). Schema.json type drift is a silent break — existing MachineClass YAML that worked before would now fail JSON-schema validation.",
 			field, wantType, gotType)
 	}
 }

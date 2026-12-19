@@ -142,7 +142,7 @@ func (p *Provisioner) stepCreateSchematic(ctx context.Context, logger *zap.Logge
 // defaults applied, and validates it.
 func (p *Provisioner) loadData(pctx provision.Context[*resources.Machine]) (Data, error) {
 	var data Data
-	if err := pctx.UnmarshalProviderData(&data); err != nil {
+	if err := decodeProviderData(pctx, &data); err != nil {
 		return Data{}, fmt.Errorf(errUnmarshalProviderData, err)
 	}
 
@@ -478,7 +478,7 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 
 	// Check for unrecognized fields in MachineClass config
 	var rawData map[string]any
-	if rawErr := pctx.UnmarshalProviderData(&rawData); rawErr == nil {
+	if rawErr := decodeProviderData(pctx, &rawData); rawErr == nil {
 		if unknown := UnknownFields(rawData); len(unknown) > 0 {
 			logger.Warn("MachineClass config contains unrecognized fields — these will be ignored",
 				zap.Strings("unknown_fields", unknown),
