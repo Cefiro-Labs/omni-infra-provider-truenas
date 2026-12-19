@@ -158,6 +158,56 @@ func TestNetworkInterfaceValid_False(t *testing.T) {
 	assert.False(t, valid)
 }
 
+func TestNetworkInterfaceChoices_Formats(t *testing.T) {
+	for name, tt := range map[string]struct {
+		response any
+		want     map[string]string
+		wantErr  string
+	}{
+		"before TrueNAS 27": {
+			response: map[string]any{"br0": "br0", "eno1": "eno1"},
+			want:     map[string]string{"br0": "br0", "eno1": "eno1"},
+		},
+		"TrueNAS 27 with a bridge": {
+			response: map[string]any{"BRIDGE": []string{"br0"}, "MACVLAN": []string{}},
+			want:     map[string]string{"br0": "br0"},
+		},
+		"TrueNAS 27 without a bridge": {
+			response: map[string]any{"BRIDGE": []string{}, "MACVLAN": []string{"ens18"}},
+			want:     map[string]string{"ens18": "ens18"},
+		},
+		"none": {
+			response: map[string]any{},
+			want:     map[string]string{},
+		},
+		"unknown format": {
+			response: map[string]any{"BRIDGE": map[string]any{"br0": true}},
+			wantErr:  "unknown format",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newMockClient(t, func(_ string, _ json.RawMessage) (any, *jsonRPCError) {
+				return tt.response, nil
+			})
+
+			choices, err := c.NetworkInterfaceChoices(context.Background())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, choices)
+
+			// The groups of TrueNAS 27 are not interfaces.
+			valid, err := c.NetworkInterfaceValid(context.Background(), "BRIDGE")
+			require.NoError(t, err)
+			assert.False(t, valid)
+		})
+	}
+}
+
 func TestSHA256Dedup(t *testing.T) {
 	url1 := "https://factory.talos.dev/image/abc/v1.8.0/nocloud-amd64.iso"
 	url2 := "https://factory.talos.dev/image/def/v1.8.0/nocloud-amd64.iso"

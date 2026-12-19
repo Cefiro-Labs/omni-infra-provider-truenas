@@ -10,7 +10,9 @@ The first release of the [Cefiro Labs fork](https://github.com/Cefiro-Labs/omni-
 
 **Read [Upgrading to v0.17.0](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/blob/main/docs/upgrading.md#upgrading-to-v0170) first**, above all if you upgraded a cluster to Talos 1.14 or use Longhorn.
 
-The additions are tested against a simulated TrueNAS and recorded responses. They have not been run on a real TrueNAS yet, and there was no release candidate. Try this release outside production first.
+The additions are tested against a simulated TrueNAS and recorded responses. On a real TrueNAS (27.0.1) the provider has started and connected to Omni, but it has not created a machine there yet, and there was no release candidate. Try this release outside production first.
+
+**This release was published again on 2026-12-19** to include the first two fixes below. If you installed v0.17.0 before that, pull the image again. If you pinned it by digest, replace `sha256:e95bd79fa45aa6ca0f026ee959e7648a17df11fe8233cce1c1daa5093fee71f8`, which is the image without these fixes.
 
 ### New
 
@@ -23,6 +25,8 @@ The additions are tested against a simulated TrueNAS and recorded responses. The
 
 ### Fixed
 
+- **Fields left blank in the MachineClass form no longer stop provisioning.** Omni sends a blank number as `NaN`, and the machine failed with ``cannot construct !!float `.nan` into int``. Any blank field now counts as not set, also inside `additional_disks` and `additional_nics`.
+- **The provider works with `DEFAULT_NETWORK_INTERFACE` on TrueNAS 27.** TrueNAS 27 lists the network interfaces in a new format, so the provider did not start with that setting, and the form in Omni did not offer the interfaces.
 - **Machines never came up in clusters created with Talos 1.14 or newer.** The provider wrote kubelet settings in the old config format, which Talos rejects there. It now uses the format of the cluster. Clusters that were created with an older version and upgraded need `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY`.
 - **A VM whose setup was interrupted is created again.** Before, the next attempt started it as it was, possibly without its data disks or NICs.
 - **Deleting a machine that never finished provisioning also deletes its VM and zvols.**

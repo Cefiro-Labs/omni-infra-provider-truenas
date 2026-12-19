@@ -286,7 +286,7 @@
             "description": "NIC type (VIRTIO recommended)"
           },
           "mtu": {
-            "type": "integer",
+            "type": ["integer", "null"],
             "minimum": 576,
             "maximum": 9216,
             "description": "MTU size for this NIC. Omit to use the host default (typically 1500). Set to 9000 for jumbo frames on storage networks. The host bridge/VLAN must also be configured for the same MTU."

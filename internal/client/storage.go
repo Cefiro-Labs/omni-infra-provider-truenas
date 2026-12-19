@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -542,12 +543,34 @@ func (c *Client) PoolExists(ctx context.Context, pool string) (bool, error) {
 }
 
 // NetworkInterfaceChoices returns the valid NIC attach targets (bridges, VLANs, physical interfaces).
+// TrueNAS 27 groups them by how a VM is attached, {"BRIDGE": ["br0"], "MACVLAN": ["eno1"]}.
+// Older versions return {"br0": "br0", "eno1": "eno1"}, which is also what this returns.
 // JSON-RPC method: vm.device.nic_attach_choices
 func (c *Client) NetworkInterfaceChoices(ctx context.Context) (map[string]string, error) {
-	var choices map[string]string
+	var response map[string]json.RawMessage
 
-	if err := c.call(ctx, "vm.device.nic_attach_choices", nil, &choices); err != nil {
+	if err := c.call(ctx, "vm.device.nic_attach_choices", nil, &response); err != nil {
 		return nil, fmt.Errorf("vm.device.nic_attach_choices failed: %w", err)
+	}
+
+	choices := make(map[string]string, len(response))
+
+	for key, value := range response {
+		var label string
+		if err := json.Unmarshal(value, &label); err == nil {
+			choices[key] = label
+
+			continue
+		}
+
+		var names []string
+		if err := json.Unmarshal(value, &names); err != nil {
+			return nil, fmt.Errorf("vm.device.nic_attach_choices returned an unknown format for %q: %w", key, err)
+		}
+
+		for _, name := range names {
+			choices[name] = name
+		}
 	}
 
 	return choices, nil
