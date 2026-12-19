@@ -176,7 +176,7 @@ The published Docker image applies several baseline defenses:
 
 - **Distroless base** (`gcr.io/distroless/static-debian12:nonroot`) — no shell, no package manager, no OS vulns to patch beyond the base image's Go binary.
 - **Non-root uid/gid** (`USER 65534:65534`) — `nobody`. Aligns with TrueNAS host `nobody` for bind-mount compatibility. Set explicitly in the Dockerfile; verified in CI via a Dockerfile-content grep.
-- **Multi-arch signed image** — cosign keyless signing (Sigstore OIDC) on every release. SBOM attested to the image. Verify before pulling:
+- **Multi-arch signed image** — cosign keyless signing (Sigstore OIDC) on every release. SBOM attested to the image. Verify before pulling with cosign 3 (cosign 2.6 needs `--new-bundle-format`):
    ```bash
    cosign verify \
      --certificate-identity-regexp='https://github.com/Cefiro-Labs/omni-infra-provider-truenas/.*' \

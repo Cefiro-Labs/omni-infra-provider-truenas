@@ -518,6 +518,8 @@ All Docker images are signed with [cosign](https://docs.sigstore.dev/cosign/over
 
 ### Verify Docker Image
 
+Needs cosign 3. With cosign 2.6, add `--new-bundle-format`; without it, it reports `no signatures found`.
+
 ```bash
 cosign verify --certificate-identity-regexp="https://github.com/Cefiro-Labs/omni-infra-provider-truenas" --certificate-oidc-issuer="https://token.actions.githubusercontent.com" ghcr.io/cefiro-labs/omni-infra-provider-truenas:v0.17.0
 ```
