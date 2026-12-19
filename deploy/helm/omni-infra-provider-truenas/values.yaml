@@ -4,9 +4,9 @@ fullnameOverride: ""
 
 ## @section Image
 image:
-  repository: ghcr.io/bearbinary/omni-infra-provider-truenas
+  repository: ghcr.io/cefiro-labs/omni-infra-provider-truenas
   # -- Overrides the image tag. Defaults to `v<Chart.AppVersion>`.
-  # tag: "v0.15.0"
+  # tag: "v0.17.0"
   # -- Pin to a specific image digest instead of a tag. Recommended for
   # production: a digest is immutable, so a compromised or retagged upstream
   # image cannot change what you deploy. Obtain the digest from the release
@@ -16,7 +16,7 @@ image:
   # digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   pullPolicy: IfNotPresent
   # -- cosign public-key / keyless verification is documented in
-  # docs/hardening.md. Enable `cosign verify ghcr.io/bearbinary/omni-infra-provider-truenas@<digest>`
+  # docs/hardening.md. Enable `cosign verify ghcr.io/cefiro-labs/omni-infra-provider-truenas@<digest>`
   # in your cluster admission controller (e.g., Kyverno, connaisseur) before
   # rolling out a production release.
 
@@ -47,22 +47,39 @@ defaults:
 
 concurrency: 4
 logLevel: "info"
+# -- Seconds a VM gets to shut down before it is forced off. 0 forces it off
+# right away.
 gracefulShutdownTimeout: 30
+
+# -- Fill the MachineClass form in Omni with the pools, network interfaces and
+# PCI/USB devices that exist on the TrueNAS host.
+dynamicSchema:
+  enabled: true
+  # -- How often the lists are compared with the host.
+  refreshInterval: "10m"
 
 # -- HTTP health endpoint address (/healthz, /readyz)
 healthListenAddr: ":8081"
 
 ## @section Singleton Enforcement
 # -- Prevents two instances with the same PROVIDER_ID from racing on provisioning.
-# The chart already uses strategy.type=Recreate so rolling-deploy overlap is not a
-# concern. Leave enabled unless you have an advanced sharding setup or need to
-# bypass the check for debugging.
+# Leave enabled unless you have an advanced sharding setup or need to bypass the
+# check for debugging.
 singleton:
   enabled: true
+  # -- Wait for the active instance to stop instead of exiting with an error.
+  # Needed to run more than one replica. It also switches the Deployment from
+  # Recreate to RollingUpdate, so the new pod is already waiting when the old
+  # one stops.
+  standby: false
   # -- How often the lease heartbeat is refreshed.
   refreshInterval: "15s"
   # -- Age at which another instance may take over (must be >= 2 * refreshInterval).
   staleAfter: "45s"
+
+# -- Number of pods. Only one of them works; the others take over when it stops.
+# More than 1 needs singleton.standby=true.
+replicas: 1
 
 ## @section Secrets
 # -- Secrets — set via --set or a values file (do not commit real credentials)
@@ -71,9 +88,15 @@ secrets:
   omniServiceAccountKey: ""
   # TrueNAS API key (from: TrueNAS UI > System > API Keys)
   truenasApiKey: ""
+  # Optional. Key of a service account with the Operator role. The provider only
+  # reads with it which Talos version a cluster was created with. Set it when you
+  # upgraded a cluster to Talos 1.14 or later that was created with an older
+  # version. See docs/upgrading.md#upgrading-to-v0170.
+  omniOperatorServiceAccountKey: ""
 
 # -- Use an existing Secret instead of creating one.
-# The Secret must contain OMNI_SERVICE_ACCOUNT_KEY and TRUENAS_API_KEY keys.
+# The Secret must contain OMNI_SERVICE_ACCOUNT_KEY and TRUENAS_API_KEY keys, and
+# may contain OMNI_OPERATOR_SERVICE_ACCOUNT_KEY.
 existingSecret: ""
 
 ## @section Pod

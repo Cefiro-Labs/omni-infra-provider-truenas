@@ -1,3 +1,7 @@
+{{- $replicas := int .Values.replicas }}
+{{- if and (gt $replicas 1) (not (and .Values.singleton.enabled .Values.singleton.standby)) }}
+{{- fail "replicas > 1 needs singleton.enabled=true and singleton.standby=true: only one instance may work at a time" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -5,9 +9,16 @@ metadata:
   labels:
     {{- include "omni-infra-provider-truenas.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
+    {{- if and .Values.singleton.enabled .Values.singleton.standby }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- else }}
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "omni-infra-provider-truenas.selectorLabels" . | nindent 6 }}

@@ -15,6 +15,9 @@
 # Usage:
 #   ./scripts/install-longhorn.sh <cluster-name>
 #   ./scripts/install-longhorn.sh talos-default
+#
+# The script asks Omni which Talos version the cluster was created with. Set
+# CLUSTER_TALOS_VERSION (for example 1.13) if your account cannot read it.
 
 set -euo pipefail
 
@@ -44,6 +47,40 @@ command -v helm >/dev/null 2>&1    || fail "helm not found. Install from https:/
 kubectl get nodes >/dev/null 2>&1 || fail "kubectl cannot reach the cluster. Set the right context."
 pass "Prerequisites OK"
 
+# ─── Config format ───
+# Talos 1.14 moved the kubelet settings to a document of their own that has no
+# extra mounts. A patch with machine.kubelet breaks clusters in that format.
+# Omni keeps the format of the version the cluster was created with.
+CREATED_WITH="${CLUSTER_TALOS_VERSION:-}"
+if [[ -z "$CREATED_WITH" ]]; then
+    CREATED_WITH=$(omnictl get clusterconfigversions.omni.sidero.dev "$CLUSTER" -o yaml 2>/dev/null |
+        awk '/^spec:/ { spec = 1 } spec && $1 == "version:" { gsub(/["v]/, "", $2); print $2; exit }' || true)
+fi
+CREATED_WITH="${CREATED_WITH#v}"
+[[ "$CREATED_WITH" =~ ^([0-9]+)\.([0-9]+) ]] ||
+    fail "Cannot read which Talos version cluster '$CLUSTER' was created with. Set CLUSTER_TALOS_VERSION, for example 1.13."
+
+if ((BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 14))); then
+    DATA_PATH="/var/mnt/longhorn"
+    KUBELET_PATCH=""
+else
+    DATA_PATH="/var/lib/longhorn"
+    # Bind the data disk (/var/mnt/longhorn) to the path Longhorn expects. The
+    # provider formats each additional disk and mounts it at /var/mnt/<name>;
+    # storage_disk_size uses name=longhorn.
+    KUBELET_PATCH="
+      kubelet:
+        extraMounts:
+          - destination: /var/lib/longhorn
+            type: bind
+            source: /var/mnt/longhorn
+            options:
+              - bind
+              - rshared
+              - rw"
+fi
+info "Cluster was created with Talos ${CREATED_WITH}, Longhorn will use ${DATA_PATH}"
+
 # ─── Step 1: Talos config patch for Longhorn ───
 info "Step 1/4: Applying Talos config patch for Longhorn..."
 
@@ -62,25 +99,7 @@ metadata:
     omni.sidero.dev/cluster: ${CLUSTER}
 spec:
   data: |
-    machine:
-      kubelet:
-        extraMounts:
-          # Bind the UserVolumeConfig-mounted data disk (/var/mnt/longhorn) to
-          # the path Longhorn's pods expect (/var/lib/longhorn). The provider
-          # (v0.14.3+) auto-emits a UserVolumeConfig that formats each additional
-          # disk as xfs and mounts it at /var/mnt/<name>; storage_disk_size uses
-          # name=longhorn so the mount is at /var/mnt/longhorn.
-          #
-          # Before v0.14.3 this bind was source == destination (a no-op
-          # self-bind), which meant Longhorn silently wrote to Talos's
-          # ephemeral root partition instead of the attached data disk.
-          - destination: /var/lib/longhorn
-            type: bind
-            source: /var/mnt/longhorn
-            options:
-              - bind
-              - rshared
-              - rw
+    machine:${KUBELET_PATCH}
       sysctls:
         vm.overcommit_memory: "1"
       kernel:
@@ -112,14 +131,14 @@ if helm status longhorn -n longhorn-system >/dev/null 2>&1; then
     helm upgrade longhorn longhorn/longhorn \
         --namespace longhorn-system \
         --version "$LONGHORN_VERSION" \
-        --set defaultSettings.defaultDataPath=/var/lib/longhorn \
+        --set defaultSettings.defaultDataPath="$DATA_PATH" \
         --wait --timeout 5m
 else
     helm install longhorn longhorn/longhorn \
         --namespace longhorn-system \
         --create-namespace \
         --version "$LONGHORN_VERSION" \
-        --set defaultSettings.defaultDataPath=/var/lib/longhorn \
+        --set defaultSettings.defaultDataPath="$DATA_PATH" \
         --wait --timeout 5m
 fi
 

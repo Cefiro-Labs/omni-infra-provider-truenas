@@ -2,7 +2,7 @@
 
 Ready-to-submit descriptions for publishing the bundled dashboards on [grafana.com/grafana/dashboards](https://grafana.com/grafana/dashboards/). Each section maps to one JSON file and matches the fields of the Grafana Labs dashboard upload form (Name, Summary, Description, Tags, Required data sources).
 
-All four dashboards scrape metrics emitted by the [`omni-infra-provider-truenas`](https://github.com/bearbinary/omni-infra-provider-truenas) service — a Sidero Omni infrastructure provider for TrueNAS SCALE. Metrics are prefixed `truenas_*` and exposed via OpenTelemetry on `/metrics`. A `$job` template variable scopes all queries to the provider job, and dashboards cross-link with exemplars from Prometheus into Tempo traces, Loki logs, and Pyroscope profiles.
+All four dashboards scrape metrics emitted by the [`omni-infra-provider-truenas`](https://github.com/Cefiro-Labs/omni-infra-provider-truenas) service — a Sidero Omni infrastructure provider for TrueNAS SCALE. Metrics are prefixed `truenas_*` and exposed via OpenTelemetry on `/metrics`. A `$job` template variable scopes all queries to the provider job, and dashboards cross-link with exemplars from Prometheus into Tempo traces, Loki logs, and Pyroscope profiles.
 
 ## Common Requirements
 

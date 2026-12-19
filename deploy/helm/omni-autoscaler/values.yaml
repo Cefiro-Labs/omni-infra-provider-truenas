@@ -62,7 +62,7 @@ providerID: ""
 # Image pinning. Bump these together with provider upgrades; the
 # autoscaler subcommand ships in the same image as the provisioner.
 image:
-  repository: ghcr.io/bearbinary/omni-infra-provider-truenas
+  repository: ghcr.io/cefiro-labs/omni-infra-provider-truenas
   tag: ""                          # Defaults to Chart.appVersion if empty
   pullPolicy: IfNotPresent
 
