@@ -32,7 +32,9 @@ services:
       PROVIDER_ID: "${PROVIDER_ID:-truenas}"
       PROVIDER_NAME: "${PROVIDER_NAME:-TrueNAS}"
       DEFAULT_POOL: "${DEFAULT_POOL:-default}"
-      # ISOs are cached automatically under <pool>/talos-iso/ — no config needed
+      DEFAULT_VM_DATASET: "${DEFAULT_VM_DATASET:-omni-vms}"
+      DEFAULT_ISO_POOL: "${DEFAULT_ISO_POOL:-}"
+      DEFAULT_ISO_DATASET: "${DEFAULT_ISO_DATASET:-talos-iso}"
       DEFAULT_NETWORK_INTERFACE: "${DEFAULT_NETWORK_INTERFACE:-}"
       DEFAULT_BOOT_METHOD: "${DEFAULT_BOOT_METHOD:-UEFI}"
       CONCURRENCY: "${CONCURRENCY:-4}"

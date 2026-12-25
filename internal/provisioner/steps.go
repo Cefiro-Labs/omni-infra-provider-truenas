@@ -213,9 +213,15 @@ func (p *Provisioner) stepUploadISO(ctx context.Context, logger *zap.Logger, pct
 		return err
 	}
 
-	// Validate pool before any operations
+	// Validate pool (and ISO pool if distinct) before any operations
 	if poolErr := p.validatePool(ctx, data.Pool); poolErr != nil {
 		return poolErr
+	}
+
+	if isoPool := data.EffectiveISOPool(); isoPool != data.Pool {
+		if poolErr := p.validatePool(ctx, isoPool); poolErr != nil {
+			return poolErr
+		}
 	}
 
 	// Asked for again rather than kept from the previous step, because the URL
@@ -227,17 +233,19 @@ func (p *Provisioner) stepUploadISO(ctx context.Context, logger *zap.Logger, pct
 
 	imageID := media.StorageKey
 
-	// ISOs are cached under <basePath>/talos-iso/, downloaded automatically from Image Factory
-	isoDataset := data.BasePath() + "/talos-iso"
+	// ISOs are cached under <isoPool>/<isoDataset>/ (default: <pool>/talos-iso/),
+	// downloaded automatically from Image Factory.
+	isoDataset := data.ISODatasetPath()
 	isoPath := "/mnt/" + isoDataset + "/" + imageID + ".iso"
 
 	p.TrackImageID(imageID)
+	p.TrackISODataset(isoDataset)
 
 	ref := newISOCacheRef(isoDataset, isoPath, imageID)
 
 	// Use singleflight to prevent concurrent downloads of the same ISO
 	if _, err, _ = p.isoGroup.Do(isoPath, func() (any, error) {
-		return nil, p.downloadOrReuseISO(ctx, logger, ref, data, media)
+		return nil, p.downloadOrReuseISO(ctx, logger, ref, media)
 	}); err != nil {
 		return err
 	}
@@ -265,7 +273,7 @@ func (p *Provisioner) stepUploadISO(ctx context.Context, logger *zap.Logger, pct
 // stepUploadISO so the function's cognitive complexity stays bounded — the
 // previous inline form was the single biggest contributor to step-level
 // complexity in the package.
-func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger, ref isoCacheRef, data Data, media imagefactory.InstallationMedia) error {
+func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger, ref isoCacheRef, media imagefactory.InstallationMedia) error {
 	stat, err := p.client.StatFile(ctx, ref.path)
 	if err != nil {
 		return fmt.Errorf("failed to stat ISO %s: %w", ref.path, err)
@@ -283,7 +291,7 @@ func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger
 		return nil
 	}
 
-	if datasetErr := p.ensureISODatasets(ctx, data, ref.dataset); datasetErr != nil {
+	if datasetErr := p.ensureISODatasets(ctx, ref.dataset); datasetErr != nil {
 		return datasetErr
 	}
 
@@ -344,17 +352,32 @@ func (p *Provisioner) downloadOrReuseISO(ctx context.Context, logger *zap.Logger
 	return nil
 }
 
-// ensureISODatasets creates the dataset prefix (if configured) and the ISO
-// dataset hierarchy ahead of an ISO upload.
-func (p *Provisioner) ensureISODatasets(ctx context.Context, data Data, isoDataset string) error {
-	if data.DatasetPrefix != "" {
-		if err := p.client.EnsureDataset(ctx, data.BasePath()); err != nil {
-			return fmt.Errorf("failed to ensure dataset prefix: %w", err)
+// ensureISODatasets creates the ISO dataset hierarchy ahead of an ISO upload.
+func (p *Provisioner) ensureISODatasets(ctx context.Context, isoDataset string) error {
+	if err := p.ensureDatasetHierarchy(ctx, isoDataset); err != nil {
+		return fmt.Errorf("failed to ensure ISO dataset %q: %w", isoDataset, err)
+	}
+
+	return nil
+}
+
+// ensureDatasetHierarchy ensures every dataset segment under the top-level pool
+// exists (e.g. for "tank/vms/omni-vms", ensures "tank/vms" then
+// "tank/vms/omni-vms"). TrueNAS's pool.dataset.create does not create missing
+// intermediate ancestors automatically.
+func (p *Provisioner) ensureDatasetHierarchy(ctx context.Context, fullPath string) error {
+	parts := strings.Split(fullPath, "/")
+	if len(parts) <= 2 {
+		return p.client.EnsureDataset(ctx, fullPath)
+	}
+
+	for i := 2; i <= len(parts); i++ {
+		target := strings.Join(parts[:i], "/")
+		if err := p.client.EnsureDataset(ctx, target); err != nil {
+			return err
 		}
 	}
-	if err := p.client.EnsureDataset(ctx, isoDataset); err != nil {
-		return fmt.Errorf("failed to ensure ISO dataset: %w", err)
-	}
+
 	return nil
 }
 
@@ -562,21 +585,15 @@ func (p *Provisioner) stepCreateVM(ctx context.Context, logger *zap.Logger, pctx
 
 	// Create zvol for the VM disk
 	requestID := pctx.GetRequestID()
-	basePath := data.BasePath()
-	zvolPath := basePath + "/omni-vms/" + requestID
+	vmDataset := data.VMDatasetPath()
+	zvolPath := vmDataset + "/" + requestID
 
 	// Tag all provider-managed zvols with Omni metadata
 	omniProps := client.OmniManagedProperties(requestID)
 
 	// Ensure parent dataset hierarchy exists
-	if data.DatasetPrefix != "" {
-		if dsErr := p.client.EnsureDataset(ctx, basePath); dsErr != nil {
-			return fmt.Errorf("failed to ensure dataset prefix %q: %w", basePath, dsErr)
-		}
-	}
-
-	if dsErr := p.client.EnsureDataset(ctx, basePath+"/omni-vms"); dsErr != nil {
-		return fmt.Errorf("failed to ensure omni-vms dataset: %w", dsErr)
+	if dsErr := p.ensureDatasetHierarchy(ctx, vmDataset); dsErr != nil {
+		return fmt.Errorf("failed to ensure VM dataset %q: %w", vmDataset, dsErr)
 	}
 
 	if zvolErr := p.ensureZvol(ctx, logger, zvolPath, data.DiskSize, data.Encrypted, omniProps); zvolErr != nil {
@@ -684,15 +701,15 @@ func (p *Provisioner) setUpVM(ctx context.Context, logger *zap.Logger, pctx prov
 	state := pctx.State.TypedSpec().Value
 	requestID := pctx.GetRequestID()
 	vmName := meta.BuildVMName(meta.ProviderID, requestID)
-	basePath := data.BasePath()
 
 	allocations, err := readIPAllocations(pctx.State)
 	if err != nil {
 		return err
 	}
 
-	// Attach CDROM with Talos ISO (cached under <basePath>/talos-iso/)
-	isoPath := "/mnt/" + basePath + "/talos-iso/" + state.ImageId + ".iso"
+	// Attach CDROM with Talos ISO (cached under <isoPool>/<isoDataset>/)
+	isoDataset := data.ISODatasetPath()
+	isoPath := "/mnt/" + isoDataset + "/" + state.ImageId + ".iso"
 
 	// TOCTOU re-verify: stepUploadISO ran the metadata check earlier in
 	// the provision sequence, but the bytes can change between then and
@@ -702,7 +719,6 @@ func (p *Provisioner) setUpVM(ctx context.Context, logger *zap.Logger, pctx prov
 	// again and compare against the recorded baseline before the CDROM
 	// gets bound to the VM. Drift here POISON-marks the hash and aborts
 	// the create so we never boot from tampered bytes.
-	isoDataset := basePath + "/talos-iso"
 	if reverifyErr := p.reverifyISOBeforeAttach(ctx, logger, isoDataset, isoPath, state.ImageId); reverifyErr != nil {
 		return reverifyErr
 	}
@@ -861,7 +877,7 @@ func (p *Provisioner) attachNetworkSeed(ctx context.Context, logger *zap.Logger,
 	}
 
 	// A dataset of its own, because TrueNAS can delete datasets but not files.
-	dataset := data.BasePath() + "/omni-vms/" + requestID + client.SeedDatasetSuffix
+	dataset := data.VMDatasetPath() + "/" + requestID + client.SeedDatasetSuffix
 
 	if err = p.client.EnsureManagedDataset(ctx, dataset, requestID); err != nil {
 		return fmt.Errorf("failed to create the dataset for the network settings: %w", err)
@@ -900,24 +916,12 @@ func (p *Provisioner) attachAdditionalDisks(ctx context.Context, logger *zap.Log
 		if diskPool == "" {
 			diskPool = data.Pool
 		}
-		diskPrefix := disk.DatasetPrefix
-		if diskPrefix == "" {
-			diskPrefix = data.DatasetPrefix
-		}
-		diskBasePath := diskPool
-		if diskPrefix != "" {
-			diskBasePath = diskPool + "/" + diskPrefix
-		}
 
-		additionalZvolPath := fmt.Sprintf("%s/omni-vms/%s-disk-%d", diskBasePath, requestID, i+1)
+		diskDataset := data.DiskDatasetPath(disk)
+		additionalZvolPath := fmt.Sprintf("%s/%s-disk-%d", diskDataset, requestID, i+1)
 
-		if diskPrefix != "" {
-			if err := p.client.EnsureDataset(ctx, diskBasePath); err != nil {
-				return fmt.Errorf("failed to ensure dataset prefix on pool %q for additional disk %d: %w", diskPool, i, err)
-			}
-		}
-		if err := p.client.EnsureDataset(ctx, diskBasePath+"/omni-vms"); err != nil {
-			return fmt.Errorf("failed to ensure omni-vms dataset on pool %q for additional disk %d: %w", diskPool, i, err)
+		if err := p.ensureDatasetHierarchy(ctx, diskDataset); err != nil {
+			return fmt.Errorf("failed to ensure dataset %q on pool %q for additional disk %d: %w", diskDataset, diskPool, i, err)
 		}
 		if err := p.ensureZvol(ctx, logger, additionalZvolPath, disk.Size, disk.Encrypted, client.OmniManagedProperties(requestID)); err != nil {
 			return fmt.Errorf("additional disk %d: %w", i, err)
@@ -1616,12 +1620,12 @@ func (p *Provisioner) validatePool(ctx context.Context, pool string) error {
 		// Check if it looks like a dataset path (contains "/")
 		if strings.Contains(pool, "/") {
 			return fmt.Errorf("pool %q not found — this looks like a dataset path, not a pool name. "+
-				"Set pool to just the top-level pool (e.g., 'default') and use dataset_prefix for the rest "+
-				"(e.g., pool='default', dataset_prefix='%s')", pool, pool[strings.Index(pool, "/")+1:])
+				"Set pool to just the top-level pool (e.g., 'default') and use vm_dataset / iso_dataset for the rest "+
+				"(e.g., pool='default', vm_dataset='%s')", pool, pool[strings.Index(pool, "/")+1:])
 		}
 
 		return fmt.Errorf("pool %q not found on TrueNAS — this must be a top-level ZFS pool name (e.g., 'default', 'tank'), "+
-			"not a dataset. If your VMs should live under a dataset like '%s/mydata', set pool='%s' and dataset_prefix='mydata'. "+
+			"not a dataset. If your VMs should live under a dataset like '%s/vms', set pool='%s' and vm_dataset='vms'. "+
 			"Run 'zpool list' on TrueNAS to see available pools", pool, pool, pool)
 	}
 

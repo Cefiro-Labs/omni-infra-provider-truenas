@@ -59,6 +59,9 @@ var hostChoices = Choices{
 	USBDevices:              []Choice{{Value: "1a6e:089a", Title: "1a6e:089a — Global Unichip Corp."}},
 	Extensions:              []string{"siderolabs/tailscale"},
 	DefaultPool:             "tank",
+	DefaultVMDataset:        "vms/omni-vms",
+	DefaultISOPool:          "fast",
+	DefaultISODataset:       "isos/talos",
 	DefaultNetworkInterface: "br0",
 	DefaultBootMethod:       "BIOS",
 }
@@ -74,6 +77,15 @@ func TestRender_FillsTheRealSchema(t *testing.T) {
 	assert.Equal(t, "tank", pool["default"])
 	assert.NotContains(t, pool, "pattern")
 	assert.NotEmpty(t, pool["description"])
+
+	assert.Equal(t, "vms/omni-vms", property(t, out, "vm_dataset")["default"])
+
+	isoPool := property(t, out, "iso_pool")
+	assert.Equal(t, []any{"fast", "tank"}, isoPool["enum"])
+	assert.Equal(t, "fast", isoPool["default"])
+	assert.NotContains(t, isoPool, "pattern")
+
+	assert.Equal(t, "isos/talos", property(t, out, "iso_dataset")["default"])
 
 	assert.Equal(t, []any{"br0", "vlan100"}, property(t, out, "network_interface")["enum"])
 	assert.Equal(t, "br0", property(t, out, "network_interface")["default"])

@@ -17,6 +17,9 @@ import (
 // ProviderConfig holds the provider-level configuration that applies to all VMs.
 type ProviderConfig struct {
 	DefaultPool             string
+	DefaultVMDataset        string // Default dataset path under pool for VM zvols (default: "omni-vms")
+	DefaultISOPool          string // Optional default pool for ISO cache (defaults to MachineClass pool)
+	DefaultISODataset       string // Default dataset path under ISO pool for Talos ISOs (default: "talos-iso")
 	DefaultNetworkInterface string // Bridge, VLAN, or physical interface for VM NICs
 	DefaultBootMethod       string
 	GracefulShutdownTimeout time.Duration // How long to wait for ACPI shutdown before force (0 or negative: force immediately)
@@ -32,9 +35,10 @@ type Provisioner struct {
 	isoGroup singleflight.Group
 
 	// Track active resources for cleanup
-	mu             sync.RWMutex
-	activeImageIDs map[string]bool
-	activeVMNames  map[string]bool
+	mu                 sync.RWMutex
+	activeImageIDs     map[string]bool
+	activeVMNames      map[string]bool
+	trackedISODatasets map[string]bool
 
 	// Circuit breaker: track consecutive ERROR recoveries per VM ID
 	errorMu     sync.Mutex
@@ -95,13 +99,14 @@ func NewProvisioner(c *client.Client, cfg ProviderConfig, opts ...Option) *Provi
 	}
 
 	p := &Provisioner{
-		client:         c,
-		config:         cfg,
-		activeImageIDs: make(map[string]bool),
-		activeVMNames:  make(map[string]bool),
-		errorCounts:    make(map[int]int),
-		oomCounts:      make(map[string]int),
-		pendingIPs:     make(map[netip.Addr]string),
+		client:             c,
+		config:             cfg,
+		activeImageIDs:     make(map[string]bool),
+		activeVMNames:      make(map[string]bool),
+		trackedISODatasets: make(map[string]bool),
+		errorCounts:        make(map[int]int),
+		oomCounts:          make(map[string]int),
+		pendingIPs:         make(map[netip.Addr]string),
 	}
 
 	for _, opt := range opts {
@@ -156,7 +161,43 @@ func (p *Provisioner) TrackImageID(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.activeImageIDs == nil {
+		p.activeImageIDs = make(map[string]bool)
+	}
+
 	p.activeImageIDs[id] = true
+}
+
+// TrackISODataset records an ISO cache dataset path (e.g. "tank/isos") used
+// during provisioning so background ISO cleanup can cover custom per-class
+// datasets in addition to the provider default.
+func (p *Provisioner) TrackISODataset(dataset string) {
+	if dataset == "" {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.trackedISODatasets == nil {
+		p.trackedISODatasets = make(map[string]bool)
+	}
+
+	p.trackedISODatasets[dataset] = true
+}
+
+// TrackedISODatasets returns a snapshot of ISO dataset paths seen by this
+// provisioner.
+func (p *Provisioner) TrackedISODatasets() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	result := make([]string, 0, len(p.trackedISODatasets))
+	for ds := range p.trackedISODatasets {
+		result = append(result, ds)
+	}
+
+	return result
 }
 
 // TrackVMName records a VM name as actively tracked by Omni.

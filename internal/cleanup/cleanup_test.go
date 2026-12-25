@@ -912,3 +912,158 @@ func TestMaybeDeleteOrphanVM_RequestIDNotInLiveSet_Deleted(t *testing.T) {
 	assert.Equal(t, []int{42}, deleted,
 		"VM whose request-id is absent from the live MachineRequest set must be deleted")
 }
+
+func TestCleanupISOs_CustomDataset_RecreatesOnlyWhenAllOwnedByOmni(t *testing.T) {
+	t.Run("recreates custom dataset when all ISOs have Omni TOFU hash properties", func(t *testing.T) {
+		var recreated string
+		cl := &Cleaner{
+			client: client.NewMockClient(func(method string, params json.RawMessage) (any, error) {
+				switch method {
+				case "filesystem.listdir":
+					return []client.FileEntry{{Name: "img1.iso", Type: "FILE"}}, nil
+				case "pool.dataset.query":
+					if strings.Contains(string(params), `"get":true`) {
+						return map[string]any{
+							"user_properties": map[string]any{
+								"org.omni:iso-sha256-img1": map[string]any{"value": "deadbeef"},
+							},
+						}, nil
+					}
+					return []client.Dataset{}, nil
+				case "pool.dataset.create":
+					var req client.CreateDatasetRequest
+					_ = json.Unmarshal(params, &req)
+					recreated = req.Name
+					return &client.Dataset{ID: recreated}, nil
+				}
+				return nil, nil
+			}),
+			config:         Config{Pool: "tank", ISODataset: "hdd/isos/talos"},
+			logger:         zap.NewNop(),
+			activeImageIDs: func() map[string]bool { return map[string]bool{} },
+		}
+
+		cl.cleanupISOs(context.Background())
+		assert.Equal(t, "hdd/isos/talos", recreated)
+	})
+
+	t.Run("skips custom dataset containing non-Omni ISO", func(t *testing.T) {
+		var deleted bool
+		cl := &Cleaner{
+			client: client.NewMockClient(func(method string, params json.RawMessage) (any, error) {
+				switch method {
+				case "filesystem.listdir":
+					return []client.FileEntry{
+						{Name: "img1.iso", Type: "FILE"},
+						{Name: "ubuntu-24.04.iso", Type: "FILE"},
+					}, nil
+				case "pool.dataset.query":
+					if strings.Contains(string(params), `"get":true`) {
+						return map[string]any{
+							"user_properties": map[string]any{
+								"org.omni:iso-sha256-img1": map[string]any{"value": "deadbeef"},
+							},
+						}, nil
+					}
+					return []client.Dataset{}, nil
+				case "pool.dataset.delete":
+					deleted = true
+				}
+				return nil, nil
+			}),
+			config:         Config{Pool: "tank", ISODataset: "hdd/isos"},
+			logger:         zap.NewNop(),
+			activeImageIDs: func() map[string]bool { return map[string]bool{} },
+		}
+
+		cl.cleanupISOs(context.Background())
+		assert.False(t, deleted, "must not wipe a shared dataset containing non-Omni ISOs")
+	})
+
+	t.Run("skips dataset containing non-ISO files alongside stale ISO", func(t *testing.T) {
+		var deleted bool
+		cl := testCleaner(func(method string, _ json.RawMessage) (any, error) {
+			switch method {
+			case "filesystem.listdir":
+				return []client.FileEntry{
+					{Name: "img1.iso", Type: "FILE"},
+					{Name: "notes.txt", Type: "FILE"},
+				}, nil
+			case "pool.dataset.delete":
+				deleted = true
+			}
+			return nil, nil
+		}, map[string]bool{})
+
+		cl.cleanupISOs(context.Background())
+		assert.False(t, deleted, "must not recreate a dataset containing non-ISO files")
+	})
+
+	t.Run("skips dataset that has child datasets", func(t *testing.T) {
+		var deleted bool
+		cl := &Cleaner{
+			client: client.NewMockClient(func(method string, params json.RawMessage) (any, error) {
+				switch method {
+				case "filesystem.listdir":
+					return []client.FileEntry{{Name: "img1.iso", Type: "FILE"}}, nil
+				case "pool.dataset.query":
+					if !strings.Contains(string(params), `"get":true`) {
+						return []client.Dataset{{ID: "tank/vms/vm-1", Type: "VOLUME"}}, nil
+					}
+					return map[string]any{
+						"user_properties": map[string]any{
+							"org.omni:iso-sha256-img1": map[string]any{"value": "deadbeef"},
+						},
+					}, nil
+				case "pool.dataset.delete":
+					deleted = true
+				}
+				return nil, nil
+			}),
+			config:         Config{Pool: "tank", ISODataset: "tank/vms"},
+			logger:         zap.NewNop(),
+			activeImageIDs: func() map[string]bool { return map[string]bool{} },
+		}
+
+		cl.cleanupISOs(context.Background())
+		assert.False(t, deleted, "must not recreate a dataset that has child datasets")
+	})
+
+	t.Run("cleans ExtraISODatasets in addition to default", func(t *testing.T) {
+		var deleted []string
+		cl := &Cleaner{
+			client: client.NewMockClient(func(method string, params json.RawMessage) (any, error) {
+				switch method {
+				case "filesystem.listdir":
+					return []client.FileEntry{{Name: "stale.iso", Type: "FILE"}}, nil
+				case "pool.dataset.query":
+					if strings.Contains(string(params), `"get":true`) {
+						return map[string]any{
+							"user_properties": map[string]any{
+								"org.omni:iso-sha256-stale": map[string]any{"value": "abc"},
+							},
+						}, nil
+					}
+					return []client.Dataset{}, nil
+				case "pool.dataset.delete":
+					var args []string
+					_ = json.Unmarshal(params, &args)
+					if len(args) > 0 {
+						deleted = append(deleted, args[0])
+					}
+				}
+				return nil, nil
+			}),
+			config: Config{
+				Pool:             "tank",
+				ISODataset:       "tank/isos",
+				ExtraISODatasets: func() []string { return []string{"hdd/custom-isos", "tank/isos"} },
+			},
+			logger:         zap.NewNop(),
+			activeImageIDs: func() map[string]bool { return map[string]bool{} },
+		}
+
+		cl.cleanupISOs(context.Background())
+		assert.Equal(t, []string{"hdd/custom-isos", "tank/isos"}, deleted)
+	})
+}

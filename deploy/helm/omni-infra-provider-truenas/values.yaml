@@ -42,6 +42,12 @@ provider:
 ## @section VM Defaults
 defaults:
   pool: "default"
+  # -- Dataset path under the pool for VM zvols (e.g. "omni-vms", "vms", "vms/omni-vms")
+  vmDataset: "omni-vms"
+  # -- Optional separate pool for caching Talos ISOs (empty = use VM pool)
+  isoPool: ""
+  # -- Dataset path under the ISO pool for Talos ISOs (e.g. "talos-iso", "isos", "isos/talos")
+  isoDataset: "talos-iso"
   networkInterface: ""
   bootMethod: "UEFI"
 

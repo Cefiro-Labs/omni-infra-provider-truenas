@@ -30,6 +30,9 @@ type Choices struct {
 	// Values preselected in the form. Empty keeps the default of the static
 	// schema.
 	DefaultPool             string
+	DefaultVMDataset        string
+	DefaultISOPool          string
+	DefaultISODataset       string
 	DefaultNetworkInterface string
 	DefaultBootMethod       string
 }
@@ -46,6 +49,9 @@ func Render(static string, choices Choices) (string, error) {
 		apply func(*object) error
 	}{
 		{[]string{"pool"}, selectFrom(plain(choices.Pools), choices.DefaultPool)},
+		{[]string{"vm_dataset"}, selectFrom(nil, choices.DefaultVMDataset)},
+		{[]string{"iso_pool"}, selectFrom(plain(choices.Pools), choices.DefaultISOPool)},
+		{[]string{"iso_dataset"}, selectFrom(nil, choices.DefaultISODataset)},
 		{[]string{"additional_disks", "items", "properties", "pool"}, selectFrom(plain(choices.Pools), "")},
 		{[]string{"network_interface"}, selectFrom(plain(choices.NetworkInterfaces), choices.DefaultNetworkInterface)},
 		{[]string{"additional_nics", "items", "properties", "network_interface"}, selectFrom(plain(choices.NetworkInterfaces), "")},
