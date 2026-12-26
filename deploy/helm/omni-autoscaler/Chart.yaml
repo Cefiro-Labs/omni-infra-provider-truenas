@@ -12,7 +12,7 @@ version: 0.2.0
 # deploys. Bump together with the provider release when shipping new
 # autoscaler behavior; the chart itself is a thin wrapper so its own
 # version only bumps on template changes.
-appVersion: "0.17.0"
+appVersion: "0.17.1"
 home: https://github.com/Cefiro-Labs/omni-infra-provider-truenas
 sources:
   - https://github.com/Cefiro-Labs/omni-infra-provider-truenas

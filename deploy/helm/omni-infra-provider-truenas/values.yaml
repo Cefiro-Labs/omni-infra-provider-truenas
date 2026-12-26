@@ -6,7 +6,7 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/cefiro-labs/omni-infra-provider-truenas
   # -- Overrides the image tag. Defaults to `v<Chart.AppVersion>`.
-  # tag: "v0.17.0"
+  # tag: "v0.17.1"
   # -- Pin to a specific image digest instead of a tag. Recommended for
   # production: a digest is immutable, so a compromised or retagged upstream
   # image cannot change what you deploy. Obtain the digest from the release

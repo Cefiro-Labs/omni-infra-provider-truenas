@@ -4,6 +4,19 @@ All notable changes to this project are documented here. Versions up to v0.16.2 
 
 ## [Unreleased]
 
+## [v0.17.1] — 2026-12-26 — Configurable VM and ISO dataset paths
+
+### New
+
+- **Configurable VM and ISO dataset paths.** VMs and Talos ISOs are no longer forced under `<pool>/omni-vms` and `<pool>/talos-iso`. Operators can set exact paths relative to the pool at the provider level (`DEFAULT_VM_DATASET`, `DEFAULT_ISO_POOL`, `DEFAULT_ISO_DATASET`) and override them per MachineClass (`vm_dataset`, `iso_pool`, `iso_dataset`, plus `additional_disks[].dataset`). Leaving them unset keeps the existing `omni-vms` and `talos-iso` defaults.
+- **Nested dataset creation.** Multi-segment dataset paths such as `vms/omni-vms` or `isos/talos` automatically create any missing intermediate datasets under the pool.
+- **Dynamic MachineClass form support.** `iso_pool` is populated with the host's ZFS pools, and `vm_dataset` / `iso_dataset` reflect the configured provider defaults.
+
+### Changed
+
+- **`dataset_prefix` is now deprecated.** Existing MachineClasses that only set `dataset_prefix` continue to work unchanged (`<pool>/<dataset_prefix>/omni-vms` and `<iso_pool>/<dataset_prefix>/talos-iso`); explicit `vm_dataset` / `iso_dataset` fields take precedence.
+- **Safer ISO cache cleanup.** Periodic ISO cleanup covers configured and tracked per-class ISO datasets and refuses to recreate a dataset if it contains non-ISO files or directories, child datasets, or `.iso` files not owned by Omni (verified via `org.omni:iso-sha256-<id>` user properties).
+
 ## [v0.17.0] — 2026-12-19 — Static IPs, passthrough, Talos 1.14 and node rotation
 
 The first release of the [Cefiro Labs fork](https://github.com/Cefiro-Labs/omni-infra-provider-truenas). It continues from v0.16.2 of the [original project](https://github.com/bearbinary/omni-infra-provider-truenas) and includes what was on its `main` branch.
@@ -722,6 +735,7 @@ helm install longhorn longhorn/longhorn -n longhorn-system --create-namespace \
 - ISO caching with SHA-256 deduplication
 - 36 unit tests + 10 integration tests
 
+[v0.17.1]: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/tag/v0.17.1
 [v0.17.0]: https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/tag/v0.17.0
 [v0.16.2]: https://github.com/bearbinary/omni-infra-provider-truenas/releases/tag/v0.16.2
 [v0.16.1]: https://github.com/bearbinary/omni-infra-provider-truenas/releases/tag/v0.16.1
