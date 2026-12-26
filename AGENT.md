@@ -2,6 +2,8 @@
 
 This file helps AI assistants guide users through setting up and operating the Omni TrueNAS infrastructure provider. If a user asks for help deploying, configuring, or troubleshooting this provider, use the information below.
 
+> **Developing or modifying this repository?** Read [`AGENTS.md`](AGENTS.md) for engineering rules, tests and workflow.
+
 ## What This Is
 
 A service that connects Sidero Omni (Kubernetes management platform) to TrueNAS SCALE (storage/virtualization). When a user creates or scales a Kubernetes cluster in Omni, this provider automatically creates Talos Linux VMs on TrueNAS SCALE. When machines are removed, it cleans them up.
@@ -292,9 +294,6 @@ Upstream reference: https://docs.siderolabs.com/kubernetes-guides/monitoring-and
 |---|---|---|---|
 | `OMNI_ENDPOINT` | Yes | — | Omni instance URL |
 | `OMNI_SERVICE_ACCOUNT_KEY` | Yes | — | Omni infra provider service account key |
-| `TRUENAS_HOST` | Remote only | — | TrueNAS hostname or IP (WebSocket transport) |
-| `TRUENAS_API_KEY` | Remote only | — | TrueNAS API key (WebSocket transport) |
-| `TRUENAS_INSECURE_SKIP_VERIFY` | No | `false` | Skip TLS verification for self-signed certs |
 | `TRUENAS_HOST` | **Yes** | — | TrueNAS hostname or IP (use `localhost` when running the container on the TrueNAS host itself) |
 | `TRUENAS_API_KEY` | **Yes** | — | TrueNAS API key from a dedicated non-root user with scoped roles — see [TrueNAS Setup > API Key](docs/truenas-setup.md#3-api-key) |
 | `TRUENAS_INSECURE_SKIP_VERIFY` | No | `false` | Skip TLS verification (recommended `true` for `localhost`) |
