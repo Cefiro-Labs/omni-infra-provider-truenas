@@ -4,49 +4,53 @@
 <!-- category: infrastructure, kubernetes, virtualization -->
 <!-- language: go -->
 
-<div align="center">
+<h1 align="center">
+  <img src="assets/logo_with_name.png" alt="Omni Infrastructure Provider for TrueNAS" width="380">
+</h1>
 
-<img src="assets/logo_with_name.png" alt="Omni Infrastructure for TrueNAS" width="420" />
+<p align="center">
+  Automatically provision and manage Talos Linux VMs on TrueNAS SCALE through <a href="https://omni.siderolabs.com/">Sidero Omni</a>.
+</p>
 
-<br />
-<br />
+<p align="center">
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/Cefiro-Labs/omni-infra-provider-truenas/ci.yaml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/release.yaml"><img src="https://img.shields.io/github/actions/workflow/status/Cefiro-Labs/omni-infra-provider-truenas/release.yaml?style=flat&logo=githubactions&logoColor=white&label=Release" alt="Release workflow"></a>
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/latest"><img src="https://img.shields.io/github/v/release/Cefiro-Labs/omni-infra-provider-truenas?style=flat&logo=github&color=2563EB" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Cefiro-Labs/omni-infra-provider-truenas?style=flat&color=0F766E" alt="License"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/Cefiro-Labs/omni-infra-provider-truenas?style=flat&logo=go&logoColor=white&color=00ADD8" alt="Go version"></a>
+  <img src="https://img.shields.io/badge/TrueNAS%20SCALE-25.04%2B-0095D5?style=flat&logo=truenas&logoColor=white" alt="TrueNAS SCALE 25.04+">
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-truenas/pkgs/container/omni-infra-provider-truenas"><img src="https://img.shields.io/badge/GHCR-omni--infra--provider--truenas-1D4ED8?style=flat&logo=docker&logoColor=white" alt="GHCR image"></a>
+</p>
 
-**Automatically provision and manage Talos Linux VMs on TrueNAS SCALE through [Sidero Omni](https://omni.siderolabs.com/).**
-
-[![CI](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/ci.yaml/badge.svg)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/ci.yaml)
-[![Release](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/release.yaml/badge.svg)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/actions/workflows/release.yaml)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/Cefiro-Labs/omni-infra-provider-truenas?style=flat&color=00ADD8)](go.mod)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![GitHub Release](https://img.shields.io/github/v/release/Cefiro-Labs/omni-infra-provider-truenas?style=flat&color=blue)](https://github.com/Cefiro-Labs/omni-infra-provider-truenas/releases/latest)
-[![Docker Image](https://img.shields.io/badge/ghcr.io-omni--infra--provider--truenas-blue?logo=docker&logoColor=white)](https://ghcr.io/cefiro-labs/omni-infra-provider-truenas)
-
-<br />
-
-[Getting Started](docs/getting-started.md) ·
-[Quick Start](#quick-start) ·
-[Configuration](#configuration) ·
-[Usage](#usage) ·
-[Architecture](#architecture) ·
-[FAQ](#faq) ·
-[AI/LLM Reference](llms.txt)
-
-</div>
-
-<br />
+<p align="center">
+  <a href="docs/getting-started.md">Getting Started</a>
+  ·
+  <a href="#quick-start">Quick Start</a>
+  ·
+  <a href="#configuration">Configuration</a>
+  ·
+  <a href="#usage">Usage</a>
+  ·
+  <a href="#architecture">Architecture</a>
+  ·
+  <a href="#faq">FAQ</a>
+  ·
+  <a href="llms.txt">AI/LLM Reference</a>
+  ·
+  <a href="https://github.com/Cefiro-Labs">Cefiro Labs</a>
+</p>
 
 > [!NOTE]
 > This is a fork of [bearbinary/omni-infra-provider-truenas](https://github.com/bearbinary/omni-infra-provider-truenas), which did most of the work here. It adds static IPs from a pool, GPU/PCI/USB passthrough, a TPM, CPU topology and pinning, support for clusters created with Talos 1.14, and a machine class form filled from your host. See [what changed](CHANGELOG.md) and [how to switch](docs/upgrading.md#upgrading-to-v0170).
 >
 > The additions are covered by tests against a simulated TrueNAS, but have not been run on real hardware by the maintainers. Try them outside production first.
 
-> [!IMPORTANT]
-> **Requires TrueNAS SCALE 25.04+ (Fangtooth).** This provider uses the JSON-RPC 2.0 API exclusively. The legacy REST v2.0 API is **not supported**.
+**Requirements and experimental features:**
 
-> **New to Kubernetes?** Start with the [Getting Started guide](docs/getting-started.md) — a step-by-step tutorial from NAS to running cluster, no prior experience required.
-
-> **Experimental: cluster autoscaling.** The provider ships an `autoscaler` subcommand that wires Kubernetes Cluster Autoscaler to Omni — scale-up only, opt-in per MachineClass. See [`docs/autoscaler.md`](docs/autoscaler.md) for the full operator guide, deploy recipe, and experimental-status caveats.
-
-> **Experimental: node rotation.** The `node-rotation` subcommand replaces the machines of a set one by one after you change its MachineClass. Opt-in per class. See [`docs/node-rotation.md`](docs/node-rotation.md).
+- **TrueNAS SCALE 25.04+ (Fangtooth) required:** this provider uses the JSON-RPC 2.0 API exclusively; the legacy REST v2.0 API is not supported.
+- **New to Kubernetes?** Start with the [Getting Started guide](docs/getting-started.md) — a step-by-step tutorial from NAS to running cluster.
+- **Experimental — cluster autoscaling:** the `autoscaler` subcommand wires Kubernetes Cluster Autoscaler to Omni (scale-up only, opt-in per MachineClass). See [`docs/autoscaler.md`](docs/autoscaler.md).
+- **Experimental — node rotation:** the `node-rotation` subcommand replaces the machines of a set one by one after you change its MachineClass (opt-in per class). See [`docs/node-rotation.md`](docs/node-rotation.md).
 
 ---
 
