@@ -22,18 +22,21 @@ Fastest path to a working env: `make dev-setup` (drives [jarvy](https://jarvy.de
 ## Build & Test Commands
 
 ```bash
-make build            # Build binary to _out/
-make test             # Run all unit tests (needs CASSETTE_MAX_AGE_DAYS=400, see docs/testing.md)
-make test-v           # Verbose tests
-make test-integration # Integration tests (requires TRUENAS_TEST_HOST + TRUENAS_TEST_API_KEY)
-make lint             # Run golangci-lint (requires v2+)
-make image            # Build Docker image
-make generate         # Regenerate protobuf from api/specs/specs.proto
+make build                      # Build binary to _out/
+CASSETTE_MAX_AGE_DAYS=400 make test  # Run all unit tests (see docs/testing.md)
+make test-v                     # Verbose tests
+make test-stress                # Stress/concurrency tests (run in CI)
+make test-integration           # Integration tests (requires TRUENAS_TEST_HOST + TRUENAS_TEST_API_KEY)
+make lint                       # Run golangci-lint (requires v2+)
+make lint-concurrency           # Concurrency linter (run in CI)
+make scan                       # Scan for secrets with betterleaks (run in CI)
+make image                      # Build Docker image
+make generate                   # Regenerate protobuf from api/specs/specs.proto (CI fails if stale)
 ```
 
 ## How Much to Check
 
-- Run the tests for what you changed once while working, and run `make test` and `make lint` once on the finished tree. Don't benchmark, compare old and new, or re-run passing tests unless asked.
+- Run the tests for what you changed once while working, and run `CASSETTE_MAX_AGE_DAYS=400 make test`, `make lint`, `make lint-concurrency`, and `make scan` once on the finished tree (plus `make test-stress` for concurrency/lifecycle changes). Don't benchmark, compare old and new, or re-run passing tests unless asked.
 - Check as much as you need to for hard-to-reproduce bugs or risky changes. Risky here means: VM/zvol creation or deletion (`internal/provisioner/`, `internal/client/`), static IP pool allocations, GPU/PCI/USB passthrough, singleton lease handling (`internal/singleton/`), Talos config patches, and release/soak gates.
 - For performance work, measure first, fix the biggest bottleneck, keep a change only if it is clearly faster with all tests passing, and report before/after numbers.
 - When working from screenshots, logs, TrueNAS API schemas or multiple docs, compare sources directly and call out anything that does not match up.
