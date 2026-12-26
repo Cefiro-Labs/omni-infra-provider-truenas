@@ -201,7 +201,10 @@ One optional key: `OMNI_OPERATOR_SERVICE_ACCOUNT_KEY`, of a service account with
 
 | Variable | Default | Description |
 |---|---|---|
-| `DEFAULT_POOL` | `default` | ZFS pool for VM zvols and ISO cache |
+| `DEFAULT_POOL` | `default` | ZFS pool for VM zvols (and ISO cache unless `DEFAULT_ISO_POOL` is set) |
+| `DEFAULT_VM_DATASET` | `omni-vms` | Exact dataset path under the pool for VM zvols and static-IP seed datasets (e.g., `vms`, `vms/omni-vms`) |
+| `DEFAULT_ISO_POOL` | — | Optional separate ZFS pool for caching Talos ISOs (defaults to the MachineClass `pool`) |
+| `DEFAULT_ISO_DATASET` | `talos-iso` | Exact dataset path under the ISO pool for caching Talos ISOs (e.g., `isos`, `isos/talos`) |
 | `DEFAULT_NETWORK_INTERFACE` | — | Network interface for VM NICs (bridge, VLAN, or physical) |
 | `DEFAULT_BOOT_METHOD` | `UEFI` | VM boot method (`UEFI` or `BIOS`) |
 | `CONCURRENCY` | `4` | Max parallel provision/deprovision workers |
@@ -248,7 +251,7 @@ See [`deploy/observability/`](deploy/observability/) for a ready-to-use Promethe
 
 ### ISO Handling
 
-Talos ISOs are downloaded automatically from [Image Factory](https://factory.talos.dev/) based on the schematic generated for each machine request. ISOs are cached on the TrueNAS filesystem at `<pool>/talos-iso/` and deduplicated by SHA-256 hash — the same image is never downloaded twice.
+Talos ISOs are downloaded automatically from [Image Factory](https://factory.talos.dev/) based on the schematic generated for each machine request. ISOs are cached on the TrueNAS filesystem at `<iso_pool>/<iso_dataset>/` (default `<pool>/talos-iso/`) and deduplicated by SHA-256 hash — the same image is never downloaded twice. Both the pool and exact dataset path can be customized via `DEFAULT_ISO_POOL` / `DEFAULT_ISO_DATASET` or per MachineClass via `iso_pool` / `iso_dataset`.
 
 ---
 
@@ -366,14 +369,17 @@ These fields go in the MachineClass `configpatch` (CLI) or the provider config f
 | `memory` | int | Yes | `4096` | Memory in MiB (min: 1024) |
 | `disk_size` | int | Yes | `40` | Root disk in GiB (min: 20 — needed for Talos + CP container images during bootstrap; see [sizing guide](docs/sizing.md#why-the-root-disk-has-a-20-gib-minimum)) |
 | `pool` | string | Yes | — | ZFS **pool** name (top-level only — not a dataset path, see below) |
+| `vm_dataset` | string | No | `omni-vms` | Exact dataset path under `pool` for VM zvols and static-IP seeds (e.g., `vms`, `vms/omni-vms`; defaults to `DEFAULT_VM_DATASET`) |
+| `iso_pool` | string | No | — | Optional ZFS pool for caching Talos ISOs (defaults to `DEFAULT_ISO_POOL`, then `pool`) |
+| `iso_dataset` | string | No | `talos-iso` | Exact dataset path under `iso_pool` for Talos ISOs (e.g., `isos`, `isos/talos`; defaults to `DEFAULT_ISO_DATASET`) |
 | `network_interface` | string | Yes | — | Bridge, VLAN, or physical interface for VM NIC |
 | `boot_method` | string | Yes | `UEFI` | `UEFI` or `BIOS` |
 | `architecture` | string | Yes | `amd64` | `amd64` or `arm64` |
-| `dataset_prefix` | string | No | — | Dataset path under pool for isolation (see below) |
+| `dataset_prefix` | string | No | — | _(Deprecated)_ Prefix under pool; prefer `vm_dataset` and `iso_dataset` (see below) |
 | `advertised_subnets` | string | No | — | Comma-separated CIDRs to pin etcd/kubelet (required for multi-NIC) |
 | `encrypted` | bool | No | `false` | Enable ZFS AES-256-GCM encryption (passphrase auto-generated per zvol) |
 | `extensions` | list | No | — | Additional Talos extensions (merged with defaults) |
-| `additional_disks` | list | No | — | Extra data disks beyond root (each: `size` required, optional `pool`, `dataset_prefix`, `encrypted`, `name`, `filesystem`, `iotype`) |
+| `additional_disks` | list | No | — | Extra data disks beyond root (each: `size` required, optional `pool`, `dataset`, `dataset_prefix` (deprecated), `encrypted`, `name`, `filesystem`, `iotype`) |
 | `additional_nics` | list | No | — | Extra NICs for network segmentation (each: `network_interface` required, optional `type`, `mtu`, `dhcp`, `ip_pool`) |
 | `storage_disk_size` | int | No | — | Dedicated data disk (GiB) for Longhorn persistent storage |
 | `ip_pool` | string | No | — | Static address per machine from this range, e.g. `192.168.1.50-192.168.1.99/24` ([static IPs](docs/static-ips.md)) |
@@ -388,40 +394,34 @@ These fields go in the MachineClass `configpatch` (CLI) or the provider config f
 | `cpuset`, `pin_vcpus`, `nodeset` | string, bool, string | No | — | Restrict the VM to host CPUs, pin each virtual CPU, and choose the NUMA nodes of its memory |
 | `disk_iotype` | string | No | `THREADS` | Disk I/O backend: `THREADS`, `NATIVE` or `IO_URING` |
 
-#### Understanding `pool` vs `dataset_prefix`
+#### Understanding `pool`, `vm_dataset`, `iso_pool`, and `iso_dataset`
 
-ZFS has a hierarchy: **pools** contain **datasets**, which contain **zvols** (virtual disks). The provider needs to know both where your storage lives:
+ZFS has a hierarchy: **pools** contain **datasets**, which contain **zvols** (virtual disks). The provider separates the top-level pool from the exact dataset paths beneath it:
 
 - **`pool`** — The **top-level ZFS pool name** only (e.g., `default`, `tank`, `fast-nvme`). This is NOT a dataset path. Run `zpool list` or check TrueNAS UI under **Storage** to see your pool names.
-- **`dataset_prefix`** — An optional **dataset path within the pool** where the provider should create VM storage. Use this when you want VMs organized under an existing dataset hierarchy.
+- **`vm_dataset`** — The exact **dataset path under `pool`** where VM zvols and static-IP seed datasets are stored (default: `DEFAULT_VM_DATASET`, which defaults to `omni-vms`). No extra `/omni-vms` suffix is appended. Missing parent datasets are created automatically.
+- **`iso_pool`** — Optional ZFS pool for caching Talos ISOs (default: `DEFAULT_ISO_POOL`, or the VM's `pool` if unset). Useful when VMs run on fast NVMe and ISOs live on an HDD pool.
+- **`iso_dataset`** — The exact **dataset path under `iso_pool`** where Talos ISOs are cached (default: `DEFAULT_ISO_DATASET`, which defaults to `talos-iso`). No extra `/talos-iso` suffix is appended.
 
-The provider creates zvols at `<pool>/<dataset_prefix>/omni-vms/<vm-id>` and caches ISOs at `<pool>/<dataset_prefix>/talos-iso/`.
+> **Backwards compatibility (`dataset_prefix`):** The older `dataset_prefix` field is still supported when `vm_dataset` / `iso_dataset` are omitted, placing VMs at `<pool>/<dataset_prefix>/omni-vms/...` and ISOs at `<iso_pool>/<dataset_prefix>/talos-iso/`. For new MachineClasses, prefer `vm_dataset` and `iso_dataset`.
 
-**Example:** If your ZFS layout looks like this:
-
-```
-default                    ← pool
-  └── previewk8            ← dataset (created by you)
-        └── previewcluster ← zvol (existing VM disk)
-```
-
-The correct MachineClass config is:
+**Example:** Storing VMs directly in `tank/vms` (or `tank/vms/omni-vms`) and ISOs in `hdd/isos`:
 
 ```yaml
-pool: "default"              # The pool name — NOT "previewk8" or "default/previewk8"
-dataset_prefix: "previewk8"  # The dataset path under the pool
+pool: "tank"
+vm_dataset: "vms"           # VMs created at tank/vms/<vm-id>
+iso_pool: "hdd"
+iso_dataset: "isos"         # ISOs cached at /mnt/hdd/isos/<image>.iso
 ```
 
-This creates VMs at `default/previewk8/omni-vms/...` — right alongside your existing `previewcluster` zvol.
+**Common mistake:** Setting `pool: "tank/vms"` will fail with "pool not found" because `vms` is a dataset inside `tank`, not a pool itself. Use `pool: "tank"` and `vm_dataset: "vms"`.
 
-**Common mistake:** Setting `pool: "previewk8"` or `pool: "default/previewk8"` — both will fail with "pool not found" because `previewk8` is a dataset inside the `default` pool, not a pool itself.
-
-| Your ZFS layout | `pool` | `dataset_prefix` | VMs created at |
+| Desired VM path | `pool` | `vm_dataset` | VMs created at |
 |---|---|---|---|
-| `tank` (flat) | `tank` | _(empty)_ | `tank/omni-vms/...` |
-| `default/myproject` | `default` | `myproject` | `default/myproject/omni-vms/...` |
-| `default/prod/k8s` | `default` | `prod/k8s` | `default/prod/k8s/omni-vms/...` |
-| `fast-nvme` (separate pool) | `fast-nvme` | _(empty)_ | `fast-nvme/omni-vms/...` |
+| Default | `tank` | _(unset)_ | `tank/omni-vms/<id>` |
+| Direct dataset | `tank` | `vms` | `tank/vms/<id>` |
+| Nested dataset | `tank` | `vms/omni-vms` | `tank/vms/omni-vms/<id>` |
+| Separate ISO cache | `iso_pool: hdd` | `iso_dataset: isos/talos` | `/mnt/hdd/isos/talos/<img.iso>` |
 
 ### Recommended MachineClasses
 

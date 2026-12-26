@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/bearbinary/omni-infra-provider-truenas/internal/provisioner"
 )
 
 // TestEnvDefaults_SafetyCriticalSettings pins the default value of every
@@ -67,6 +69,20 @@ func TestEnvDefaults_SafetyCriticalSettings(t *testing.T) {
 			stringWant: defaultOTELProtocol,
 			stringHas:  "grpc",
 			why:        "default protocol must remain documented — gRPC is the historical default; users opt into http/protobuf for Grafana Cloud.",
+		},
+		{
+			envVar:     "DEFAULT_VM_DATASET",
+			isString:   true,
+			stringWant: provisioner.DefaultVMDataset,
+			stringHas:  "omni-vms",
+			why:        "existing deployments expect VM zvols under <pool>/omni-vms when DEFAULT_VM_DATASET is unset.",
+		},
+		{
+			envVar:     "DEFAULT_ISO_DATASET",
+			isString:   true,
+			stringWant: provisioner.DefaultISODataset,
+			stringHas:  "talos-iso",
+			why:        "existing deployments expect Talos ISOs under <pool>/talos-iso when DEFAULT_ISO_DATASET is unset.",
 		},
 		{
 			envVar:  "GRACEFUL_SHUTDOWN_TIMEOUT",

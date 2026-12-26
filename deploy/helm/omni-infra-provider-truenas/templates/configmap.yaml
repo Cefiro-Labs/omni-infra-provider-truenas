@@ -12,6 +12,9 @@ data:
   PROVIDER_NAME: {{ .Values.provider.name | quote }}
   PROVIDER_DESCRIPTION: {{ .Values.provider.description | quote }}
   DEFAULT_POOL: {{ .Values.defaults.pool | quote }}
+  DEFAULT_VM_DATASET: {{ .Values.defaults.vmDataset | quote }}
+  DEFAULT_ISO_POOL: {{ .Values.defaults.isoPool | quote }}
+  DEFAULT_ISO_DATASET: {{ .Values.defaults.isoDataset | quote }}
   DEFAULT_NETWORK_INTERFACE: {{ .Values.defaults.networkInterface | quote }}
   DEFAULT_BOOT_METHOD: {{ .Values.defaults.bootMethod | quote }}
   CONCURRENCY: {{ .Values.concurrency | quote }}

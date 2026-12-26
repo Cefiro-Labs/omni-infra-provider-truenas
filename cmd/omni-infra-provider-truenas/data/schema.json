@@ -63,14 +63,39 @@
       "title": "ZFS Pool",
       "maxLength": 253,
       "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
-      "description": "Top-level ZFS pool name (e.g., 'default', 'tank'). This must be a pool, not a dataset path — use dataset_prefix for nested datasets. Run 'zpool list' on TrueNAS to see available pools."
+      "description": "Top-level ZFS pool name (e.g., 'default', 'tank'). This must be a pool, not a dataset path — use vm_dataset and iso_dataset to choose the exact datasets under the pool. Run 'zpool list' on TrueNAS to see available pools."
+    },
+    "vm_dataset": {
+      "type": "string",
+      "title": "VM Dataset",
+      "maxLength": 253,
+      "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*)?$",
+      "default": "omni-vms",
+      "examples": ["omni-vms", "vms", "vms/omni-vms"],
+      "description": "Dataset path under the pool where VM disks (zvols) and static-IP seed datasets are stored. Defaults to DEFAULT_VM_DATASET ('omni-vms'). Example: 'vms' stores disks at <pool>/vms/<id>; 'vms/omni-vms' stores them at <pool>/vms/omni-vms/<id>. Created automatically if missing."
+    },
+    "iso_pool": {
+      "type": "string",
+      "title": "ISO ZFS Pool",
+      "maxLength": 253,
+      "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$",
+      "description": "Optional ZFS pool for caching Talos ISOs. Leave blank to use DEFAULT_ISO_POOL (if configured) or the VM's pool."
+    },
+    "iso_dataset": {
+      "type": "string",
+      "title": "ISO Dataset",
+      "maxLength": 253,
+      "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*)?$",
+      "default": "talos-iso",
+      "examples": ["talos-iso", "isos", "isos/talos"],
+      "description": "Dataset path under the ISO pool where Talos ISOs are cached. Defaults to DEFAULT_ISO_DATASET ('talos-iso'). Example: 'isos' caches ISOs at /mnt/<iso_pool>/isos/<image>.iso. Created automatically if missing."
     },
     "dataset_prefix": {
       "type": "string",
-      "title": "Dataset Prefix",
+      "title": "Dataset Prefix (Deprecated)",
       "maxLength": 253,
-      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]*[a-zA-Z0-9._-]$",
-      "description": "Optional dataset path under the pool for organizing VM storage. Example: if your layout is default/previewk8, set pool='default' and dataset_prefix='previewk8'. VMs are created at <pool>/<prefix>/omni-vms/."
+      "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*)?$",
+      "description": "Deprecated: use vm_dataset and iso_dataset instead. Kept for backwards compatibility — when set and vm_dataset / iso_dataset are blank, VMs are created at <pool>/<prefix>/omni-vms/ and ISOs at <iso_pool>/<prefix>/talos-iso/."
     },
     "network_interface": {
       "type": "string",
@@ -229,12 +254,20 @@
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
             "description": "ZFS pool for this disk (defaults to the primary pool)"
           },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset",
+            "maxLength": 253,
+            "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*)?$",
+            "examples": ["etcd-data", "vms/data"],
+            "description": "Exact dataset path under the pool for this disk (overrides vm_dataset and dataset_prefix). Example: 'etcd-data' places the zvol at <pool>/etcd-data/<id>-disk-N."
+          },
           "dataset_prefix": {
             "type": "string",
-            "title": "Dataset Prefix",
+            "title": "Dataset Prefix (Deprecated)",
             "maxLength": 253,
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]*[a-zA-Z0-9._-]$",
-            "description": "Dataset path under the pool for this disk (overrides the MachineClass-level dataset_prefix). Example: 'etcd-data' places the zvol at <pool>/etcd-data/omni-vms/..."
+            "pattern": "^([a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*)?$",
+            "description": "Deprecated: use dataset instead. Dataset path under the pool for this disk (overrides the MachineClass-level dataset_prefix). Example: 'etcd-data' places the zvol at <pool>/etcd-data/omni-vms/..."
           },
           "encrypted": {
             "type": "boolean",

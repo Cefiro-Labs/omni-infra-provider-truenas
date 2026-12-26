@@ -262,9 +262,25 @@ func run() error {
 	}
 
 	defaultPool := envString("DEFAULT_POOL", "default")
+	defaultVMDataset := envString("DEFAULT_VM_DATASET", provisioner.DefaultVMDataset)
+	defaultISOPool := envString("DEFAULT_ISO_POOL", "")
+	defaultISODataset := envString("DEFAULT_ISO_DATASET", provisioner.DefaultISODataset)
 	defaultNetworkInterface := envString("DEFAULT_NETWORK_INTERFACE", "")
 	defaultBootMethod := envString("DEFAULT_BOOT_METHOD", "UEFI")
 	concurrency := envInt("CONCURRENCY", 4)
+
+	if valErr := provisioner.ValidateSafeName("DEFAULT_POOL", defaultPool); valErr != nil {
+		return fmt.Errorf("invalid DEFAULT_POOL: %w", valErr)
+	}
+	if valErr := provisioner.ValidateDatasetPath("DEFAULT_VM_DATASET", defaultVMDataset); valErr != nil {
+		return fmt.Errorf("invalid DEFAULT_VM_DATASET: %w", valErr)
+	}
+	if valErr := provisioner.ValidateSafeName("DEFAULT_ISO_POOL", defaultISOPool); valErr != nil {
+		return fmt.Errorf("invalid DEFAULT_ISO_POOL: %w", valErr)
+	}
+	if valErr := provisioner.ValidateDatasetPath("DEFAULT_ISO_DATASET", defaultISODataset); valErr != nil {
+		return fmt.Errorf("invalid DEFAULT_ISO_DATASET: %w", valErr)
+	}
 
 	// Create TrueNAS client. WebSocket transport — requires TRUENAS_HOST + TRUENAS_API_KEY.
 	// TrueNAS 25.10 removed implicit Unix socket auth, so WebSocket with API key is the
@@ -293,13 +309,13 @@ func run() error {
 		zap.String("host", truenasHost),
 	)
 
-	if checkErr := runStartupChecks(ctx, logger, tnClient, defaultPool, defaultNetworkInterface); checkErr != nil {
+	if checkErr := runStartupChecks(ctx, logger, tnClient, defaultPool, defaultISOPool, defaultNetworkInterface); checkErr != nil {
 		return checkErr
 	}
 
 	// Start HTTP health endpoint for Kubernetes probes
 	healthAddr := envString("HEALTH_LISTEN_ADDR", ":8081")
-	healthSrv := health.NewServer(newHealthCheck(tnClient, defaultPool, defaultNetworkInterface), logger)
+	healthSrv := health.NewServer(newHealthCheck(tnClient, defaultPool, defaultISOPool, defaultNetworkInterface), logger)
 
 	go func() {
 		if healthErr := healthSrv.Run(ctx, healthAddr); healthErr != nil {
@@ -311,6 +327,9 @@ func run() error {
 		zap.String("provider_id", meta.ProviderID),
 		zap.String("omni_endpoint", omniEndpoint),
 		zap.String("default_pool", defaultPool),
+		zap.String("default_vm_dataset", defaultVMDataset),
+		zap.String("default_iso_pool", defaultISOPool),
+		zap.String("default_iso_dataset", defaultISODataset),
 		zap.String("default_network_interface", defaultNetworkInterface),
 	)
 
@@ -366,6 +385,9 @@ func run() error {
 	formSchema := newFormSchema(ctx, tnClient, omniState, formschema.Choices{
 		Extensions:              provisioner.SelectableExtensions(),
 		DefaultPool:             defaultPool,
+		DefaultVMDataset:        defaultVMDataset,
+		DefaultISOPool:          defaultISOPool,
+		DefaultISODataset:       defaultISODataset,
 		DefaultNetworkInterface: defaultNetworkInterface,
 		DefaultBootMethod:       defaultBootMethod,
 	}, logger)
@@ -373,6 +395,9 @@ func run() error {
 	// Create provisioner
 	prov := provisioner.NewProvisioner(tnClient, provisioner.ProviderConfig{
 		DefaultPool:             defaultPool,
+		DefaultVMDataset:        defaultVMDataset,
+		DefaultISOPool:          defaultISOPool,
+		DefaultISODataset:       defaultISODataset,
 		DefaultNetworkInterface: defaultNetworkInterface,
 		DefaultBootMethod:       defaultBootMethod,
 		GracefulShutdownTimeout: time.Duration(envInt("GRACEFUL_SHUTDOWN_TIMEOUT", 30)) * time.Second,
@@ -430,8 +455,15 @@ func run() error {
 		return out, nil
 	}
 
+	effectiveDefaultISOPool := defaultPool
+	if defaultISOPool != "" {
+		effectiveDefaultISOPool = defaultISOPool
+	}
+
 	cleaner := cleanup.New(tnClient, cleanup.Config{
-		Pool: defaultPool,
+		Pool:             defaultPool,
+		ISODataset:       effectiveDefaultISOPool + "/" + defaultISODataset,
+		ExtraISODatasets: prov.TrackedISODatasets,
 	}, logger, prov.ActiveImageIDs, liveRequestIDs)
 
 	go cleaner.Run(ctx)
@@ -446,7 +478,7 @@ func run() error {
 		infra.WithInstallationMediaResolver(func(ctx context.Context, talosVersion string, schematic schematic.Schematic, spec provision.MediaSpec) (imagefactory.InstallationMedia, error) {
 			return infra.EnsureInstallationMedia(ctx, omniClient, talosVersion, schematic, spec)
 		}),
-		infra.WithHealthCheckFunc(newHealthCheck(tnClient, defaultPool, defaultNetworkInterface)),
+		infra.WithHealthCheckFunc(newHealthCheck(tnClient, defaultPool, defaultISOPool, defaultNetworkInterface)),
 	)
 }
 
@@ -668,7 +700,7 @@ func envDuration(key string, defaultVal time.Duration) time.Duration {
 	return d
 }
 
-func runStartupChecks(ctx context.Context, logger *zap.Logger, tnClient *truenasclient.Client, pool, networkInterface string) error {
+func runStartupChecks(ctx context.Context, logger *zap.Logger, tnClient *truenasclient.Client, pool, isoPool, networkInterface string) error {
 	if err := tnClient.Ping(ctx); err != nil {
 		return fmt.Errorf("startup check failed — TrueNAS API unreachable: %w", err)
 	}
@@ -692,6 +724,14 @@ func runStartupChecks(ctx context.Context, logger *zap.Logger, tnClient *truenas
 		return fmt.Errorf("startup check failed — pool %q not found on TrueNAS", pool)
 	}
 
+	if isoPool != "" && isoPool != pool {
+		if isoExists, isoErr := tnClient.PoolExists(ctx, isoPool); isoErr != nil {
+			return fmt.Errorf("startup check failed — cannot verify ISO pool %q: %w", isoPool, isoErr)
+		} else if !isoExists {
+			return fmt.Errorf("startup check failed — ISO pool %q not found on TrueNAS", isoPool)
+		}
+	}
+
 	if networkInterface != "" {
 		if valid, err := tnClient.NetworkInterfaceValid(ctx, networkInterface); err != nil {
 			return fmt.Errorf("startup check failed — cannot verify network interface %q: %w", networkInterface, err)
@@ -706,6 +746,7 @@ func runStartupChecks(ctx context.Context, logger *zap.Logger, tnClient *truenas
 	logger.Info("startup checks passed",
 		zap.String("transport", tnClient.TransportName()),
 		zap.String("pool", pool),
+		zap.String("iso_pool", isoPool),
 		zap.String("network_interface", networkInterface),
 	)
 
@@ -719,7 +760,7 @@ func runStartupChecks(ctx context.Context, logger *zap.Logger, tnClient *truenas
 // incremented the counter inside specific sub-paths here, which left
 // transport-level errors (Ping context-deadline, raw WS hangup)
 // invisible to the existing TrueNASHealthCheckFailing alert.
-func newHealthCheck(tnClient *truenasclient.Client, pool, networkInterface string) func(context.Context) error {
+func newHealthCheck(tnClient *truenasclient.Client, pool, isoPool, networkInterface string) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if err := tnClient.Ping(ctx); err != nil {
 			return fmt.Errorf("TrueNAS API unreachable: %w", err)
@@ -732,6 +773,17 @@ func newHealthCheck(tnClient *truenasclient.Client, pool, networkInterface strin
 
 		if !exists {
 			return fmt.Errorf("pool %q not found on TrueNAS", pool)
+		}
+
+		if isoPool != "" && isoPool != pool {
+			isoExists, isoErr := tnClient.PoolExists(ctx, isoPool)
+			if isoErr != nil {
+				return fmt.Errorf("failed to check ISO pool %q: %w", isoPool, isoErr)
+			}
+
+			if !isoExists {
+				return fmt.Errorf("ISO pool %q not found on TrueNAS", isoPool)
+			}
 		}
 
 		if networkInterface != "" {

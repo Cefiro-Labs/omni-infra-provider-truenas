@@ -6,6 +6,7 @@ package cleanup
 import (
 	"context"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,8 +25,10 @@ var cleanupTracer = otel.Tracer("truenas-cleanup")
 // Config holds cleanup configuration.
 type Config struct {
 	Pool              string
-	CleanupInterval   time.Duration // How often to run cleanup (default: 1h)
-	OrphanGracePeriod time.Duration // How long to wait before cleaning orphans (default: 30m)
+	ISODataset        string          // Full ZFS dataset path for default ISO cache (e.g. "tank/isos"). Defaults to "<Pool>/talos-iso".
+	ExtraISODatasets  func() []string // Optional callback returning additional ISO dataset paths used by the provisioner.
+	CleanupInterval   time.Duration   // How often to run cleanup (default: 1h)
+	OrphanGracePeriod time.Duration   // How long to wait before cleaning orphans (default: 30m)
 }
 
 // LiveRequestIDsFunc returns the set of MachineRequest IDs that currently
@@ -154,40 +157,109 @@ func (cl *Cleaner) runOnce(ctx context.Context) {
 	cl.logger.Debug("cleanup cycle complete", zap.Duration("elapsed", time.Since(start)))
 }
 
-// cleanupISOs removes stale ISOs from <pool>/talos-iso/.
+const (
+	defaultISODatasetName = "talos-iso"
+	isoHashPropertyPrefix = "org.omni:iso-sha256-"
+)
+
+// isoDatasetsToCheck returns the deduplicated, sorted list of ISO cache dataset
+// paths to inspect during cleanup.
+func (cl *Cleaner) isoDatasetsToCheck() []string {
+	seen := make(map[string]struct{})
+
+	if cl.config.ISODataset != "" {
+		seen[cl.config.ISODataset] = struct{}{}
+	} else if cl.config.Pool != "" {
+		seen[cl.config.Pool+"/"+defaultISODatasetName] = struct{}{}
+	}
+
+	if cl.config.ExtraISODatasets != nil {
+		for _, ds := range cl.config.ExtraISODatasets() {
+			if ds != "" {
+				seen[ds] = struct{}{}
+			}
+		}
+	}
+
+	datasets := make([]string, 0, len(seen))
+	for ds := range seen {
+		datasets = append(datasets, ds)
+	}
+
+	slices.Sort(datasets)
+
+	return datasets
+}
+
+// cleanupISOs removes stale ISOs from configured and tracked ISO datasets.
 // TrueNAS JSON-RPC doesn't expose a file delete method, so we check if ALL
-// ISOs are stale. If so, we recreate the dataset (delete + create), which
-// removes all files. If any ISO is still active, we skip cleanup entirely —
-// active ISOs will be re-downloaded if needed after a full wipe.
+// ISOs in a dataset are stale. If so, and the dataset is safe to recreate (no
+// non-ISO files/directories, no child datasets, no attached ISOs, and no
+// non-Omni ISOs), we recreate the dataset (delete + create), which removes all
+// files.
 func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 	ctx, span := cleanupTracer.Start(ctx, "cleanup.isos")
 	defer span.End()
-
-	isoDir := "/mnt/" + cl.config.Pool + "/talos-iso"
-	isoDataset := cl.config.Pool + "/talos-iso"
-
-	files, err := cl.client.ListFiles(ctx, isoDir)
-	if err != nil {
-		cl.logger.Warn("failed to list ISOs for cleanup", zap.Error(err))
-
-		return
-	}
 
 	activeIDs := cl.activeImageIDs()
 	if activeIDs == nil {
 		return
 	}
 
-	var totalISOs, staleISOs int
+	var (
+		attached       map[string]bool
+		attachedLoaded bool
+		attachedErr    error
+	)
+
+	getAttached := func() (map[string]bool, error) {
+		if !attachedLoaded {
+			attached, attachedErr = cl.attachedISOs(ctx)
+			attachedLoaded = true
+		}
+
+		return attached, attachedErr
+	}
+
+	for _, isoDataset := range cl.isoDatasetsToCheck() {
+		cl.cleanupISODataset(ctx, span, isoDataset, activeIDs, getAttached)
+	}
+}
+
+func (cl *Cleaner) cleanupISODataset(
+	ctx context.Context,
+	span trace.Span,
+	isoDataset string,
+	activeIDs map[string]bool,
+	getAttached func() (map[string]bool, error),
+) {
+	isoDir := "/mnt/" + isoDataset
+
+	files, err := cl.client.ListFiles(ctx, isoDir)
+	if err != nil {
+		cl.logger.Warn("failed to list ISOs for cleanup", zap.String("dataset", isoDataset), zap.Error(err))
+
+		return
+	}
+
+	var (
+		totalISOs, staleISOs int
+		hasNonISOEntries     bool
+		isoImageIDs          []string
+	)
 
 	for _, f := range files {
 		if f.Type != "FILE" || !strings.HasSuffix(f.Name, ".iso") {
+			hasNonISOEntries = true
+
 			continue
 		}
 
 		totalISOs++
 
 		imageID := strings.TrimSuffix(f.Name, ".iso")
+		isoImageIDs = append(isoImageIDs, imageID)
+
 		if !activeIDs[imageID] {
 			staleISOs++
 		}
@@ -197,10 +269,30 @@ func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 		return
 	}
 
+	// Never wipe a dataset that contains non-ISO files or subdirectories —
+	// RecreateDataset destroys the entire dataset.
+	if hasNonISOEntries {
+		cl.logger.Debug("skipping ISO cleanup — dataset contains non-ISO files or directories",
+			zap.String("dataset", isoDataset),
+		)
+
+		return
+	}
+
+	// Only wipe if ALL ISOs are stale (no active ISOs to preserve)
+	if staleISOs < totalISOs {
+		cl.logger.Debug("skipping ISO cleanup — some ISOs are still active",
+			zap.String("dataset", isoDataset),
+			zap.Int("active", totalISOs-staleISOs),
+		)
+
+		return
+	}
+
 	// The provider only knows the images it used since it started. After a
 	// restart that is none, while running VMs still have their ISO attached:
 	// without the file they do not start again.
-	attached, err := cl.attachedISOs(ctx)
+	attached, err := getAttached()
 	if err != nil {
 		cl.logger.Warn("failed to check which ISOs are attached to VMs — skipping ISO cleanup", zap.Error(err))
 
@@ -209,28 +301,49 @@ func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 
 	for _, f := range files {
 		if attached[f.Name] {
-			cl.logger.Debug("skipping ISO cleanup — an ISO is attached to a VM", zap.String("iso", f.Name))
+			cl.logger.Debug("skipping ISO cleanup — an ISO is attached to a VM",
+				zap.String("dataset", isoDataset),
+				zap.String("iso", f.Name),
+			)
 
 			return
 		}
 	}
 
-	cl.logger.Debug("found stale ISOs",
-		zap.Int("stale", staleISOs),
-		zap.Int("total", totalISOs),
-		zap.Int("active", totalISOs-staleISOs),
-	)
-
-	// Only wipe if ALL ISOs are stale (no active ISOs to preserve)
-	if staleISOs < totalISOs {
-		cl.logger.Debug("skipping ISO cleanup — some ISOs are still active",
-			zap.Int("active", totalISOs-staleISOs),
+	// Never wipe a dataset that has child datasets (e.g. VM zvols or nested
+	// datasets when a user shares a parent dataset).
+	children, err := cl.client.ListChildDatasets(ctx, isoDataset)
+	if err != nil {
+		cl.logger.Warn("failed to check child datasets — skipping ISO cleanup",
+			zap.String("dataset", isoDataset),
+			zap.Error(err),
 		)
 
 		return
 	}
 
+	if len(children) > 0 {
+		cl.logger.Debug("skipping ISO cleanup — dataset has child datasets",
+			zap.String("dataset", isoDataset),
+			zap.Int("children", len(children)),
+		)
+
+		return
+	}
+
+	if !cl.verifyAllISOsOwned(ctx, isoDataset, isoImageIDs) {
+		return
+	}
+
+	cl.logger.Debug("found stale ISOs",
+		zap.String("dataset", isoDataset),
+		zap.Int("stale", staleISOs),
+		zap.Int("total", totalISOs),
+		zap.Int("active", totalISOs-staleISOs),
+	)
+
 	span.SetAttributes(
+		attribute.String("iso_dataset", isoDataset),
 		attribute.Int("stale_isos", staleISOs),
 		attribute.Int("total_isos", totalISOs),
 	)
@@ -240,12 +353,60 @@ func (cl *Cleaner) cleanupISOs(ctx context.Context) {
 		zap.Int("removing", staleISOs),
 	)
 
-	if err := cl.client.RecreateDataset(ctx, isoDataset); err != nil {
-		cl.logger.Warn("failed to recreate ISO dataset", zap.Error(err))
-		span.RecordError(err)
+	if recreateErr := cl.client.RecreateDataset(ctx, isoDataset); recreateErr != nil {
+		cl.logger.Warn("failed to recreate ISO dataset", zap.String("dataset", isoDataset), zap.Error(recreateErr))
+		span.RecordError(recreateErr)
 	} else if telemetry.CleanupISOsRemoved != nil {
 		telemetry.CleanupISOsRemoved.Add(ctx, int64(staleISOs))
 	}
+}
+
+// verifyAllISOsOwned checks that every ISO in isoDataset was uploaded by Omni
+// (recorded via the TOFU hash ZFS user property) before allowing
+// RecreateDataset to wipe the dataset. On custom ISO datasets (anything not
+// ending in "/talos-iso"), ownership MUST be positively verified for every ISO
+// so a shared dataset containing unrelated ISOs (e.g. Ubuntu, Proxmox) is never
+// wiped. On the legacy dedicated "talos-iso" dataset, if no Omni hash
+// properties exist at all (e.g. pre-TOFU cache), cleanup preserves legacy
+// behavior; if any Omni hash property is present, every ISO must still match.
+func (cl *Cleaner) verifyAllISOsOwned(ctx context.Context, isoDataset string, imageIDs []string) bool {
+	isCustomDataset := !strings.HasSuffix(isoDataset, "/"+defaultISODatasetName)
+
+	props, err := cl.client.GetDatasetUserProperties(ctx, isoDataset)
+	if err != nil {
+		cl.logger.Warn("failed to read ISO dataset properties — skipping ISO cleanup",
+			zap.String("dataset", isoDataset),
+			zap.Error(err),
+		)
+
+		return false
+	}
+
+	hasAnyOmniISOProp := false
+	for k := range props {
+		if strings.HasPrefix(k, isoHashPropertyPrefix) {
+			hasAnyOmniISOProp = true
+
+			break
+		}
+	}
+
+	if !isCustomDataset && !hasAnyOmniISOProp {
+		return true
+	}
+
+	for _, id := range imageIDs {
+		if props[isoHashPropertyPrefix+id] == "" {
+			cl.logger.Debug("skipping ISO cleanup — dataset contains non-Omni ISO",
+				zap.String("dataset", isoDataset),
+				zap.String("iso", id+".iso"),
+			)
+
+			return false
+		}
+	}
+
+	return true
 }
 
 // attachedISOs returns the file names of the images in the CD-ROM drives of all

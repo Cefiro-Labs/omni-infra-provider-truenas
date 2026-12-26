@@ -45,11 +45,19 @@ type AdditionalNIC struct {
 	IPPool string `yaml:"ip_pool,omitempty"`
 }
 
+// Default dataset paths under the ZFS pool when the user does not specify
+// explicit vm_dataset / iso_dataset paths (or legacy dataset_prefix).
+const (
+	DefaultVMDataset  = "omni-vms"
+	DefaultISODataset = "talos-iso"
+)
+
 // AdditionalDisk describes an extra disk to attach to the VM beyond the root disk.
 type AdditionalDisk struct {
 	Size          int    `yaml:"size"`                     // Size in GiB (required)
 	Pool          string `yaml:"pool,omitempty"`           // Pool override (defaults to primary pool)
-	DatasetPrefix string `yaml:"dataset_prefix,omitempty"` // Dataset prefix override (defaults to MachineClass dataset_prefix)
+	Dataset       string `yaml:"dataset,omitempty"`        // Exact dataset path under pool for this disk (overrides vm_dataset and dataset_prefix)
+	DatasetPrefix string `yaml:"dataset_prefix,omitempty"` // Deprecated: dataset prefix override (use dataset instead)
 	Encrypted     bool   `yaml:"encrypted,omitempty"`      // Per-disk encryption toggle
 
 	// Name sets the Talos UserVolumeConfig name emitted for this disk. The
@@ -68,6 +76,9 @@ type AdditionalDisk struct {
 
 type Data struct {
 	Pool             string   `yaml:"pool,omitempty"`
+	VMDataset        string   `yaml:"vm_dataset,omitempty"`        // Exact dataset path under pool for VM zvols (default: "omni-vms")
+	ISOPool          string   `yaml:"iso_pool,omitempty"`          // Optional ZFS pool for Talos ISO cache (defaults to pool)
+	ISODataset       string   `yaml:"iso_dataset,omitempty"`       // Exact dataset path under iso_pool for Talos ISOs (default: "talos-iso")
 	NetworkInterface string   `yaml:"network_interface,omitempty"` // Primary NIC: bridge, VLAN, or physical interface
 	BootMethod       string   `yaml:"boot_method,omitempty"`
 	Architecture     string   `yaml:"architecture,omitempty"`
@@ -125,10 +136,13 @@ type Data struct {
 	Gateway     string   `yaml:"gateway,omitempty"`
 	Nameservers []string `yaml:"nameservers,omitempty"`
 
-	// DatasetPrefix is an optional ZFS dataset path under the pool.
-	// When set, zvols are created at <pool>/<dataset_prefix>/omni-vms/<request-id>
-	// and ISOs are cached at <pool>/<dataset_prefix>/talos-iso/.
-	// Each segment must be a valid ZFS name (no slashes in individual segments).
+	// DatasetPrefix is a deprecated ZFS dataset path prefix under the pool.
+	// Prefer vm_dataset and iso_dataset, which select the exact dataset paths
+	// without appending /omni-vms or /talos-iso.
+	//
+	// When DatasetPrefix is set and vm_dataset / iso_dataset are empty, zvols
+	// are created at <pool>/<dataset_prefix>/omni-vms/<request-id> and ISOs are
+	// cached at <iso_pool>/<dataset_prefix>/talos-iso/.
 	// Example: "previewk8/k8" places zvols at default/previewk8/k8/omni-vms/...
 	DatasetPrefix string `yaml:"dataset_prefix,omitempty"`
 
@@ -163,6 +177,18 @@ func (d *Data) ApplyDefaults(cfg ProviderConfig) {
 
 	if d.Pool == "" {
 		d.Pool = cfg.DefaultPool
+	}
+
+	if d.ISOPool == "" {
+		d.ISOPool = cfg.DefaultISOPool
+	}
+
+	if d.VMDataset == "" && d.DatasetPrefix == "" && cfg.DefaultVMDataset != "" {
+		d.VMDataset = cfg.DefaultVMDataset
+	}
+
+	if d.ISODataset == "" && d.DatasetPrefix == "" && cfg.DefaultISODataset != "" {
+		d.ISODataset = cfg.DefaultISODataset
 	}
 
 	if d.NetworkInterface == "" {
@@ -219,6 +245,102 @@ func (d *Data) BasePath() string {
 	}
 
 	return d.Pool
+}
+
+// EffectiveISOPool returns the ZFS pool used for caching Talos ISOs.
+// Uses ISOPool when configured, otherwise falls back to Pool.
+func (d *Data) EffectiveISOPool() string {
+	if d.ISOPool != "" {
+		return d.ISOPool
+	}
+
+	return d.Pool
+}
+
+// VMDatasetPath returns the full ZFS dataset path (including pool) where VM
+// zvols and static-IP seed datasets are stored.
+//
+// Precedence:
+//  1. vm_dataset -> "<pool>/<vm_dataset>"
+//  2. dataset_prefix (deprecated) -> "<pool>/<dataset_prefix>/omni-vms"
+//  3. default -> "<pool>/omni-vms"
+func (d *Data) VMDatasetPath() string {
+	if d.VMDataset != "" {
+		return d.Pool + "/" + d.VMDataset
+	}
+
+	if d.DatasetPrefix != "" {
+		return d.Pool + "/" + d.DatasetPrefix + "/" + DefaultVMDataset
+	}
+
+	return d.Pool + "/" + DefaultVMDataset
+}
+
+// ISODatasetPath returns the full ZFS dataset path (including pool) where
+// Talos ISOs are cached.
+//
+// Precedence:
+//  1. iso_dataset -> "<iso_pool>/<iso_dataset>"
+//  2. dataset_prefix (deprecated) -> "<iso_pool>/<dataset_prefix>/talos-iso"
+//  3. default -> "<iso_pool>/talos-iso"
+func (d *Data) ISODatasetPath() string {
+	isoPool := d.EffectiveISOPool()
+
+	if d.ISODataset != "" {
+		return isoPool + "/" + d.ISODataset
+	}
+
+	if d.DatasetPrefix != "" {
+		return isoPool + "/" + d.DatasetPrefix + "/" + DefaultISODataset
+	}
+
+	return isoPool + "/" + DefaultISODataset
+}
+
+// DiskDatasetPath returns the full ZFS dataset path (including pool) where an
+// additional disk zvol is created.
+//
+// Precedence:
+//  1. disk.Dataset -> "<diskPool>/<disk.Dataset>"
+//  2. disk.DatasetPrefix (deprecated) -> "<diskPool>/<disk.DatasetPrefix>/omni-vms"
+//  3. MachineClass vm_dataset -> "<diskPool>/<vm_dataset>"
+//  4. MachineClass dataset_prefix (deprecated) -> "<diskPool>/<dataset_prefix>/omni-vms"
+//  5. default -> "<diskPool>/omni-vms"
+func (d *Data) DiskDatasetPath(disk AdditionalDisk) string {
+	diskPool := disk.Pool
+	if diskPool == "" {
+		diskPool = d.Pool
+	}
+
+	if disk.Dataset != "" {
+		return diskPool + "/" + disk.Dataset
+	}
+
+	if disk.DatasetPrefix != "" {
+		return diskPool + "/" + disk.DatasetPrefix + "/" + DefaultVMDataset
+	}
+
+	if d.VMDataset != "" {
+		return diskPool + "/" + d.VMDataset
+	}
+
+	if d.DatasetPrefix != "" {
+		return diskPool + "/" + d.DatasetPrefix + "/" + DefaultVMDataset
+	}
+
+	return diskPool + "/" + DefaultVMDataset
+}
+
+// ValidateDatasetPath validates a relative ZFS dataset path (e.g. "vms" or
+// "vms/omni-vms"). Exported so the CLI can validate env var defaults with the
+// exact same rules as MachineClass fields.
+func ValidateDatasetPath(field, value string) error {
+	return validateDatasetPrefixSegments(field, value, true)
+}
+
+// ValidateSafeName validates a single ZFS identifier (e.g. a pool name).
+func ValidateSafeName(field, value string) error {
+	return validateSafeName(field, value)
 }
 
 // cachedKnownFields is computed once at init time since Data struct tags never change.
@@ -532,7 +654,16 @@ func (d *Data) validatePathNames() error {
 	if err := validateSafeName("pool", d.Pool); err != nil {
 		return err
 	}
+	if err := validateSafeName("iso_pool", d.ISOPool); err != nil {
+		return err
+	}
 	if err := validateSafeName("network_interface", d.NetworkInterface); err != nil {
+		return err
+	}
+	if err := validateDatasetPrefixSegments("vm_dataset", d.VMDataset, true); err != nil {
+		return err
+	}
+	if err := validateDatasetPrefixSegments("iso_dataset", d.ISODataset, true); err != nil {
 		return err
 	}
 	return validateDatasetPrefixSegments("dataset_prefix", d.DatasetPrefix, true)
@@ -589,6 +720,9 @@ func validateOneAdditionalDisk(i int, disk AdditionalDisk, seenVolumeNames map[s
 		if err := validateSafeName(fmt.Sprintf("additional_disks[%d].pool", i), disk.Pool); err != nil {
 			return err
 		}
+	}
+	if err := validateDatasetPrefixSegments(fmt.Sprintf("additional_disks[%d].dataset", i), disk.Dataset, true); err != nil {
+		return err
 	}
 	if err := validateDatasetPrefixSegments(fmt.Sprintf("additional_disks[%d].dataset_prefix", i), disk.DatasetPrefix, false); err != nil {
 		return err

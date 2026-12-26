@@ -324,3 +324,60 @@ func TestDeprovision_WithoutGracefulTimeoutStopsAtOnce(t *testing.T) {
 	assert.Equal(t, 1, host.called("vm.stop"), "only the forced stop")
 	assert.Empty(t, host.vms)
 }
+
+func TestCreateVM_CustomDatasetsAndISOPool(t *testing.T) {
+	t.Parallel()
+
+	host := newFakeTrueNAS(t)
+	host.datasets["hdd/isos/talos"] = map[string]string{}
+	host.files["/mnt/hdd/isos/talos/"+testImageID+".iso"] = []byte("talos")
+
+	st := newTestState()
+	p := host.provisioner(WithMachineState(st))
+
+	customConfig := `
+cpus: 2
+memory: 4096
+disk_size: 40
+pool: tank
+vm_dataset: vms/omni-vms
+iso_pool: hdd
+iso_dataset: isos/talos
+ip_pool: 192.168.1.50-192.168.1.52/24
+gateway: 192.168.1.1
+additional_disks:
+  - size: 20
+    pool: nvme
+    dataset: etcd/data
+  - size: 30
+`
+	r := newTestRequest("custom-ds-1", "v1.14.0", "home-workers", customConfig)
+
+	_, err := allocate(t, p, st, r)
+	require.NoError(t, err)
+	requireRequeue(t, p.stepCreateVM(t.Context(), testLogger(), r.Context))
+
+	// Ancestor and leaf datasets must all be ensured under the pool.
+	assert.Contains(t, host.datasets, "tank/vms")
+	assert.Contains(t, host.datasets, "tank/vms/omni-vms")
+	assert.Contains(t, host.datasets, "nvme/etcd")
+	assert.Contains(t, host.datasets, "nvme/etcd/data")
+
+	// Exact zvol and seed paths without forced /omni-vms or /talos-iso suffixes.
+	state := r.State.TypedSpec().Value
+	assert.Equal(t, "tank/vms/omni-vms/custom-ds-1", state.ZvolPath)
+	assert.Contains(t, state.AdditionalZvolPaths, "nvme/etcd/data/custom-ds-1-disk-1")
+	assert.Contains(t, state.AdditionalZvolPaths, "tank/vms/omni-vms/custom-ds-1-disk-2")
+	assert.Contains(t, state.AdditionalZvolPaths, "tank/vms/omni-vms/custom-ds-1"+client.SeedDatasetSuffix)
+
+	vm := host.onlyVM()
+	var cdromPaths []string
+	for _, d := range host.devicesOf(vm.ID) {
+		if d.Attributes["dtype"] == "CDROM" {
+			cdromPaths = append(cdromPaths, d.Attributes["path"].(string))
+		}
+	}
+
+	assert.Contains(t, cdromPaths, "/mnt/hdd/isos/talos/"+testImageID+".iso")
+	assert.Contains(t, cdromPaths, "/mnt/tank/vms/omni-vms/custom-ds-1"+client.SeedDatasetSuffix+"/cidata.iso")
+}
